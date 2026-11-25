@@ -29,8 +29,10 @@ timeout = "2h"                 # ends a local run after 2h (exit 124); unset: no
 ```
 
 `io_pressure_max` is a float from 0 to 100, in percent of the PSI `full avg60` figure of
-`/proc/pressure/io`; a value outside that range, or a string, is a config error (78), as it is on
-macOS. A pressure above the max holds a run back (`STARVED <pool> (io pressure: ...)`, exit 75 when
+`/proc/pressure/io`, which is the whole host's, also inside a container (the per-cgroup
+`io.pressure` is not read); a value outside that range is a config error (78), as it is on macOS,
+and a value of the wrong type (a string) is refused with the TOML decoder's message, which names
+the line and column, as for other typed keys. A pressure above the max holds a run back (`STARVED <pool> (io pressure: ...)`, exit 75 when
 its wait ends); a pressure at the max admits. See [`concepts.md`](concepts.md).
 
 `timeout` is a duration (`30s`, `2h`, `1h30m`; not `0s`). It ends a **local** run that is still

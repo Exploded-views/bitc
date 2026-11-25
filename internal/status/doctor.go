@@ -31,7 +31,7 @@ func Doctor(e *config.Effective, l state.Layout, out io.Writer) (failed bool) {
 		line("ok", "linux", runtime.GOOS+"/"+runtime.GOARCH)
 	case "darwin":
 		line("warn", "linux", runtime.GOOS+"/"+runtime.GOARCH+" client build: local pools and exec plugins only; "+
-			"memory admission, the built-in remote providers and the remote agent need Linux")
+			"memory and IO pressure admission, the built-in remote providers and the remote agent need Linux")
 	default:
 		line("fail", "linux", "bitc needs Linux, this is "+runtime.GOOS)
 	}

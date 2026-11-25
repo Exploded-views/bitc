@@ -77,23 +77,30 @@ func TestIO2_WaitsHoldingNothingThenAdmitsWhenPressureFalls(t *testing.T) {
 	}
 }
 
-func TestIO3_WaitersKeepFIFOOrderUnderPressure(t *testing.T) {
+// IO3 checks that repeated IO refusals do not cost a waiter its place: lint has one slot, so the
+// order is the queue rule, and each run appends its name to a file when it starts. The strong FIFO
+// check of the IO gate itself is the unit test TestIOPressureWaitersAreAdmittedInFIFOOrder.
+func TestIO3_RefusedWaitersKeepTheirQueuePosition(t *testing.T) {
 	h := harness.New(t)
 	root := ioHost(t, h, "30.00")
-	first := h.Start("run", "--name", "first", "lint", "--", "sh", "-c", "sleep 1; echo first")
+	order := filepath.Join(h.Root, "start-order")
+	first := h.Start("run", "--name", "first", "lint", "--", "sh", "-c", "echo first >> "+order+"; sleep 1")
 	h.Until(func() bool { return len(tickets(h, "lint")) == 1 }, 10*time.Second)
-	second := h.Start("run", "--name", "second", "lint", "--", "echo", "second")
+	second := h.Start("run", "--name", "second", "lint", "--", "sh", "-c", "echo second >> "+order)
 	h.Until(func() bool { return len(tickets(h, "lint")) == 2 }, 10*time.Second)
+	time.Sleep(600 * time.Millisecond) // both are refused at least once
+	if first.Exited() || second.Exited() {
+		t.Fatal("a waiter was admitted under pressure")
+	}
 	setIO(h, root, "0.00")
-	r1 := first.Wait()
-	if r1.Code != 0 {
-		t.Fatalf("%+v", r1)
+	if r := first.Wait(); r.Code != 0 {
+		t.Fatalf("%+v", r)
 	}
-	if second.Exited() && !strings.Contains(r1.Stdout, "first") {
-		t.Fatalf("second overtook first: %+v", r1)
+	if r := second.Wait(); r.Code != 0 {
+		t.Fatalf("%+v", r)
 	}
-	if r2 := second.Wait(); r2.Code != 0 {
-		t.Fatalf("%+v", r2)
+	if got := string(must(os.ReadFile(order))); got != "first\nsecond\n" {
+		t.Fatalf("start order %q, want first then second", got)
 	}
 }
 

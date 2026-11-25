@@ -35,7 +35,7 @@
         "readable": {"type": "boolean", "description": "false when /proc/pressure/io is missing (no PSI) or malformed; the check is then skipped"},
         "source": {"type": "string"},
         "max": {"type": "number", "description": "the host's io_pressure_max in percent; 0 when only pools set one"},
-        "pools": {"type": "object", "additionalProperties": {"type": "number"}, "description": "io_pressure_max of each pool whose own key is above 0 and differs from the host's; absent when none"}}},
+        "pools": {"type": "object", "additionalProperties": {"type": "number"}, "description": "io_pressure_max of each pool whose own key differs from the host's (0: the pool turns the check off); absent when none"}}},
     "legacy": {"type": "array", "items": {"type": "string"}},
     "remote": {"type": "object", "additionalProperties": {"type": "object",
       "required": ["own", "foreign", "spend_usd", "ledger_usd", "breaker"],

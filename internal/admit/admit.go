@@ -33,7 +33,7 @@ type admission struct {
 	inherited   []string // groups held by ancestors (verified parent chain, legacy claim)
 	releases    []func() // legacy locks taken with the bitc ones ([compat])
 	memory      *MemoryGate
-	io          *IOGate // IO pressure step; nil when the pool has no limit or runs in a nested hold
+	io          *IOGate // IO pressure step; nil when the pool has no limit, runs in a nested hold or holds a legacy claim
 	notes       io.Writer
 }
 

@@ -62,6 +62,26 @@ func TestStatusShowsIOPressureNextToMemory(t *testing.T) {
 	}
 }
 
+func TestStatusShowsAPoolOverriddenToZeroAsOff(t *testing.T) {
+	e, l := ioStatusEnv(t, statusPSI)
+	zero := 0.0
+	e.Pools["free"] = &config.Pool{Name: "free", Slots: 1, IOPressureMax: &zero}
+	r := Snapshot(e, l, nil)
+	if v, ok := r.IOPressure.Pools["free"]; !ok || v != 0 || r.IOPressure.Pools["heavy"] != 7.5 || len(r.IOPressure.Pools) != 2 {
+		t.Fatalf("%+v", r.IOPressure)
+	}
+	var out bytes.Buffer
+	r.Text(&out)
+	if !strings.Contains(out.String(), "), max 20%, free off, heavy 7.5%\n") {
+		t.Fatalf("status text:\n%s", out.String())
+	}
+	// a pool at 0 under a host at 0 is the host's own state, not an override
+	e.Host.IOPressureMax = 0
+	if r := Snapshot(e, l, nil); r.IOPressure == nil || len(r.IOPressure.Pools) != 1 || r.IOPressure.Pools["heavy"] != 7.5 {
+		t.Fatalf("%+v", r.IOPressure)
+	}
+}
+
 func TestStatusIOPressureJSONIsAdditive(t *testing.T) {
 	e, l := ioStatusEnv(t, statusPSI)
 	b, err := json.Marshal(Snapshot(e, l, nil))

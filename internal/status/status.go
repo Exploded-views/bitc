@@ -77,7 +77,8 @@ type IOPressure struct {
 	Readable  bool    `json:"readable"`
 	Source    string  `json:"source"`
 	Max       float64 `json:"max"` // the host's io_pressure_max in percent; 0: none
-	// Pools holds the limit of each pool whose own io_pressure_max differs from the host's and is above 0.
+	// Pools holds the limit of each pool whose own io_pressure_max differs from the host's; 0 is a
+	// pool that turns the check off.
 	Pools map[string]float64 `json:"pools,omitempty"`
 }
 
@@ -227,7 +228,7 @@ func ioPressure(e *config.Effective, root string) *IOPressure {
 	full, ok, src := admit.ReadIOPressure(root)
 	io := &IOPressure{FullAvg60: full, Readable: ok, Source: src, Max: e.Host.IOPressureMax}
 	for n, p := range e.Pools {
-		if v := p.IOPressureMax; v != nil && *v > 0 && *v != e.Host.IOPressureMax {
+		if v := p.IOPressureMax; v != nil && *v != e.Host.IOPressureMax {
 			if io.Pools == nil {
 				io.Pools = map[string]float64{}
 			}
@@ -237,7 +238,7 @@ func ioPressure(e *config.Effective, root string) *IOPressure {
 	return io
 }
 
-// text is the "io pressure: ..." line: "3.25% full avg60 (src), max 20%, heavy 7.5%".
+// text is the "io pressure: ..." line: "3.25% full avg60 (src), max 20%, heavy 7.5%, free off".
 func (p *IOPressure) text() string {
 	if !p.Readable {
 		return fmt.Sprintf("io pressure: unreadable (%s)", p.Source)
@@ -253,6 +254,10 @@ func (p *IOPressure) text() string {
 	}
 	sort.Strings(names)
 	for _, n := range names {
+		if p.Pools[n] == 0 {
+			line += fmt.Sprintf(", %s off", n)
+			continue
+		}
 		line += fmt.Sprintf(", %s %s%%", n, strconv.FormatFloat(p.Pools[n], 'g', -1, 64))
 	}
 	return line

@@ -136,10 +136,13 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   seconds). `--json` adds per pool `wait` (the configured wait) and, only with waiters,
   `oldest_wait_s`, and per waiter `waited_s` (integer seconds). Every age is measured to the
   report's own `time`, so text and JSON agree. When any `io_pressure_max` is configured, a line
-  `io pressure: <v>% full avg60 (<path>), max <m>%` (then `, <pool> <n>%` per pool whose own max
-  is above 0 and differs from the host's) follows the `memory:` line, or `io pressure: unreadable
-  (<path>)`; `--json` adds the optional `io_pressure` object (`full_avg60`, `readable`, `source`,
-  `max`, and `pools` when any). With no max configured both are absent, as in older reports.
+  `io pressure: <v>% full avg60 (<path>), max <m>%` follows the `memory:` line, or `io pressure:
+  unreadable (<path>)`. `max <m>%` is the host's; it reads `max off` when only pools set one. Each
+  pool whose own max differs from the host's is then listed, sorted by name, as `, <pool> <n>%`, or
+  `, <pool> off` for a pool that turns the check off with `0` (so `max 20%, free off, heavy 7.5%`);
+  a pool not listed follows the host's max. `--json` adds the optional `io_pressure` object
+  (`full_avg60`, `readable`, `source`, `max`, and `pools` when any, `0` meaning off). With no max
+  configured both are absent, as in older reports.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).
@@ -433,11 +436,18 @@ group, not a pool`.
    `memory`, outside a verified nested hold: admit iff `min(MemAvailable, tightest cgroup headroom)
    − reservations within reservation_window ≥ memory_floor`; unreadable meminfo admits with one
    warning per call); **IO pressure** (pools whose effective `io_pressure_max` is above 0, the pool's
-   own key else `host.io_pressure_max`, outside a verified nested hold, after the memory check and
+   own key else `host.io_pressure_max`, outside a verified nested hold or legacy claim, after the memory check and
    before the reservation: admit iff PSI `full avg60` of `/proc/pressure/io` is ≤ the max, a percent
    from 0 to 100; a missing or malformed file admits with one warning per call; the reason is
    `io pressure: <v>% full avg60, max <m>%`, and the key is a config error, 78, off Linux like
-   `memory`). Success records the reservation and marks the ticket `running`; any failure
+   `memory`; a value of the wrong type is refused with the TOML decoder's message (line and
+   column), as for every typed key). The figure is the whole host's, also inside a container:
+   `/proc/pressure/io` is read, the per-cgroup `io.pressure` file is not. The memory gate differs:
+   it takes the smaller of `MemAvailable` in `/proc/meminfo` and the tightest `memory.max` minus
+   `memory.current` up the process's cgroup v2 path. The IO check has no reservation and `avg60`
+   lags by about a minute, so when pressure falls below the max several waiting runs (the head of
+   each limited pool) may be admitted together and push it back up; it is a point-in-time gate on a
+   lagging average. A legacy claim skips it like a nested hold. Success records the reservation and marks the ticket `running`; any failure
    releases everything taken in the attempt.
 3. **Wait:** sleep `poll` and retry; inotify on the same `tickets/` dirs wakes it early (a hold
    ends by unlocking, then unlinking its ticket).
