@@ -60,9 +60,11 @@ type Fake struct {
 	pods    map[string]*pod
 	calls   []string
 	bodies  []map[string]any
-	logQs   []string // raw queries of the log reads
-	auth    []string // Authorization values the API saw
-	proxied []string // Authorization values the proxy saw
+	tried   []string        // cpu.id of every create attempt, refused or not, in order
+	nocap   map[string]bool // cpu ids whose creates answer "no capacity" until the fake is dropped
+	logQs   []string        // raw queries of the log reads
+	auth    []string        // Authorization values the API saw
+	proxied []string        // Authorization values the proxy saw
 	spend   float64
 	once    map[string]int
 	seq     int
@@ -72,7 +74,7 @@ type Fake struct {
 }
 
 func New(t testing.TB, o Options) *Fake {
-	f := &Fake{t: t, o: o, pods: map[string]*pod{}, once: map[string]int{}, holds: map[string]chan struct{}{}, held: map[string]bool{}}
+	f := &Fake{t: t, o: o, pods: map[string]*pod{}, once: map[string]int{}, holds: map[string]chan struct{}{}, held: map[string]bool{}, nocap: map[string]bool{}}
 	f.api = httptest.NewServer(http.HandlerFunc(f.serveAPI))
 	f.proxy = httptest.NewServer(http.HandlerFunc(f.serveProxy))
 	t.Cleanup(func() {
@@ -106,10 +108,15 @@ func (f *Fake) ProxyAddr() string { return strings.TrimPrefix(f.proxy.URL, "http
 // list-500, list-500-after-create (the first list once a pod was made), billing-500, refuse-create (422 with a two-line message), restart-after-begin, restart-after-begin-no-boot (startedAt changes, the agent never boots again: build mode once the agent ref is gone), lost-after-begin, drop-log-tail, forge-result (the next created pod only: every result.json read of it is a forged document), logs-429-burst (the next 5 log reads answer 429, the first with Retry-After: 1), logs-stall-after-first (once a log line was served, since= queries return nothing, as the live API did 2026-10-23; tail queries still work); or
 // "hold <METHOD> <path>" (e.g. "hold POST /v2/pods"): every such call is recorded and does its
 // work (a create makes its pod), then its answer waits until Release or until the client gives
-// up. Race tests use it instead of fixed delays.
+// up. Race tests use it instead of fixed delays. "no-capacity <cpu id>" (e.g. "no-capacity cpu3c")
+// answers the no-capacity 400 to every create whose cpu.id is that one, and to no other.
 func (f *Fake) Behave(b string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if id, ok := strings.CutPrefix(b, "no-capacity "); ok {
+		f.nocap[id] = true
+		return
+	}
 	if call, ok := strings.CutPrefix(b, "hold "); ok {
 		f.holds[call] = make(chan struct{})
 		return
@@ -196,6 +203,14 @@ func (f *Fake) Proxied() []string {
 	defer f.mu.Unlock()
 	return append([]string(nil), f.proxied...)
 }
+
+// Tried is the cpu.id of every create attempt so far, in order, including the refused ones.
+func (f *Fake) Tried() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.tried...)
+}
+
 func (f *Fake) Bodies() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -299,8 +314,20 @@ func (f *Fake) route(w http.ResponseWriter, r *http.Request) {
 
 func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
+	var probe struct {
+		CPU struct {
+			ID string `json:"id"`
+		} `json:"cpu"`
+	}
+	_ = json.Unmarshal(raw, &probe)
 	f.mu.Lock()
+	f.tried = append(f.tried, probe.CPU.ID)
 	switch {
+	case f.nocap[probe.CPU.ID]:
+		f.mu.Unlock()
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":"There are no longer any instances available with the requested specifications"}`))
+		return
 	case f.take("slow-create"):
 		f.mu.Unlock()
 		time.Sleep(time.Second)

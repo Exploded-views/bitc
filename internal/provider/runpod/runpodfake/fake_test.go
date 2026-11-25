@@ -227,6 +227,31 @@ func TestForgeResultServesTheForgedDocumentOnEveryRead(t *testing.T) {
 	}
 }
 
+// no-capacity <cpu id> answers the no-capacity 400 to creates of that cpu type only; every attempt
+// is recorded in order, and only the accepted one makes a pod.
+func TestNoCapacityRefusesOnlyTheNamedCPUType(t *testing.T) {
+	f := New(t, Options{Bin: toolBin(t, "true")})
+	f.Behave("no-capacity cpu3c")
+	enc, _ := agent.Spec{Job: "j1", Argv: []string{"true"}}.Encode()
+	post := func(cpu string) (int, string) {
+		b := v2Body(map[string]any{"name": "bitc-x", "env": map[string]any{"BITC_SPEC": enc}})
+		b["cpu"] = map[string]any{"id": cpu, "vcpuCount": 4}
+		return postRaw(t, f, b)
+	}
+	if code, body := post("cpu3c"); code != 400 || !strings.Contains(body, "no longer any instances") {
+		t.Fatalf("cpu3c: %d %s", code, body)
+	}
+	if code, body := post("cpu5c"); code != 201 {
+		t.Fatalf("cpu5c: %d %s", code, body)
+	}
+	if got := strings.Join(f.Tried(), ","); got != "cpu3c,cpu5c" {
+		t.Errorf("tried %q, want cpu3c,cpu5c", got)
+	}
+	if n := len(f.Bodies()); n != 1 {
+		t.Errorf("%d pods made, want 1", n)
+	}
+}
+
 // toolBin finds a no-op "agent" (true, false): they live in /usr/bin on macOS and /bin on some Linux images.
 func toolBin(t *testing.T, name string) string {
 	t.Helper()
