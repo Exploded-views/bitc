@@ -125,7 +125,7 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 ### 3.3 `status`, `sweep`, `doctor`, `cancel`
 
 - **status** (`--json`: `docs/status.schema.json`): holders (job, slot, pid, cwd, argv, provider,
-  `nested`), waiters, last STARVED reason, groups, memory, per-provider resources, spend, breaker.
+  `nested`), waiters, last STARVED reason, groups, memory, io pressure, per-provider resources, spend, breaker.
   On Linux without a readable `/proc/locks` (no procfs, an LSM or seccomp denial, gVisor) a lock
   cannot be inspected without taking it, and status never takes one: a slot or group unit that is
   in use as far as its ticket or lock file shows reads `unknown` (text), `"unknown": true` on
@@ -135,13 +135,19 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   waiter line ends `since <ts> (<age>)`, ages in the duration form of 5.2 (`1h22m`, whole
   seconds). `--json` adds per pool `wait` (the configured wait) and, only with waiters,
   `oldest_wait_s`, and per waiter `waited_s` (integer seconds). Every age is measured to the
-  report's own `time`, so text and JSON agree.
+  report's own `time`, so text and JSON agree. When any `io_pressure_max` is configured, a line
+  `io pressure: <v>% full avg60 (<path>), max <m>%` (then `, <pool> <n>%` per pool whose own max
+  is above 0 and differs from the host's) follows the `memory:` line, or `io pressure: unreadable
+  (<path>)`; `--json` adds the optional `io_pressure` object (`full_avg60`, `readable`, `source`,
+  `max`, and `pools` when any). With no max configured both are absent, as in older reports.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).
 - **doctor**: `ok|warn|fail <check>: <detail>`; exit 0, 69 on a fail, 78 for config (`--remote` also 78 for an agent `module_dir` that is not a clean git tree). Checks Linux,
   `warn locks: /proc/locks unreadable; ...` when slot holders cannot be read (see status),
-  dirs (flock, local fs, 0700, owner), config, `/proc/meminfo`, schema. `--remote`: credentials
+  dirs (flock, local fs, 0700, owner), config, `/proc/meminfo`, schema, and, when an
+  `io_pressure_max` is configured, `/proc/pressure/io` (`ok io pressure: <v>% full avg60 (<path>)`,
+  or `warn io pressure: cannot read PSI full avg60 from <path>; ...`, never a fail). `--remote`: credentials
   resolvable, API and billing reachable, cap headroom, agent source, ref namespace, known hosts.
 - **cancel**: SIGTERM to the supervisor, which applies `on_signal` (6.4); `--kill` or a second
   `cancel` escalates; cleanup always runs. A queued job (its supervisor not yet `running`) is not
@@ -182,7 +188,7 @@ stderr lines (stdout belongs to the command):
 | Line | When |
 | --- | --- |
 | `STARVED <pool> (slots busy; waited <wait>)` | 75 from admission: every slot busy, no one ahead; `<wait>` is the pool's wait as configured, after `--wait` (config duration form: `1d`, `1h30m`, `200ms`; unscaled under `[test] time_scale`) |
-| `STARVED <pool> (<reason>)` | 75 from admission otherwise: `queue; waited <wait>`, `group <g> busy: wanted <k> of <N> units; waited <wait>` (`k` the units this run asked for, `--units` applied; `N` the group's size), `memory: <n> MiB available, floor <f> MiB`, `priority lane`, `nested child busy`, `legacy pool: <what> busy`, `pre_run: <why>`, `env hook: <why>` |
+| `STARVED <pool> (<reason>)` | 75 from admission otherwise: `queue; waited <wait>`, `group <g> busy: wanted <k> of <N> units; waited <wait>` (`k` the units this run asked for, `--units` applied; `N` the group's size), `memory: <n> MiB available, floor <f> MiB`, `io pressure: <v>% full avg60, max <m>%`, `priority lane`, `nested child busy`, `legacy pool: <what> busy`, `pre_run: <why>`, `env hook: <why>` |
 | `STARVED <pool> (<provider>: <why>)` | 75 from a remote job after it started; `<why>` names the resource, e.g. `pod <id> timed out after 61 min` |
 | `bitc: <provider>: running <pool> locally: <why>` | remote preflight or launch fell back (only when `local` is the next provider in the walk, 8.2) |
 | `bitc: <provider>: <pool>: trying <next>: <why>` | the same, when the next provider in the walk is remote (8.2); after a resource was discarded before attach `<why>` ends `; <id> torn down before attach`, or `; <id> left for sweep` when its teardown failed |
@@ -285,6 +291,7 @@ and a test fails when a tag, the reference and this table disagree.
 | `version` / `min_version` | required (`1`) / unset | every file |
 | `host.state_dir`, `poll`, `memory_floor`, `reservation_window` | `$XDG_STATE_HOME/bitc` (`~/.local/state/bitc`), `5s`, `6GiB`, `60s` | host |
 | `host.unknown_pools`, `grace`, `max_signal_wait`, `history_max` (keep 3), `retention` | `refuse`, `10s`, `10m`, `50MiB`, `14d` | host |
+| `host.io_pressure_max`, `pools.<p>.io_pressure_max` (6.2; a float, percent of PSI io `full avg60`, 0 to 100) | unset (off); a pool's key overrides the host's, `0` turns it off | host |
 | `host.experimental_remote` (remote providers' opt-in, 5.8) | `false` | host |
 | `defaults.slots` / `defaults.wait` (pools inherit both) | `1` / `10m` | host / narrowable |
 | `pools.<p>.memory`, `groups` / `providers` | none / `["local"]` | host / narrowable |
@@ -425,7 +432,12 @@ group, not a pool`.
    cleared on admission or another failure cause); **compat locks** (12); **memory** (pools with
    `memory`, outside a verified nested hold: admit iff `min(MemAvailable, tightest cgroup headroom)
    − reservations within reservation_window ≥ memory_floor`; unreadable meminfo admits with one
-   warning per call). Success records the reservation and marks the ticket `running`; any failure
+   warning per call); **IO pressure** (pools whose effective `io_pressure_max` is above 0, the pool's
+   own key else `host.io_pressure_max`, outside a verified nested hold, after the memory check and
+   before the reservation: admit iff PSI `full avg60` of `/proc/pressure/io` is ≤ the max, a percent
+   from 0 to 100; a missing or malformed file admits with one warning per call; the reason is
+   `io pressure: <v>% full avg60, max <m>%`, and the key is a config error, 78, off Linux like
+   `memory`). Success records the reservation and marks the ticket `running`; any failure
    releases everything taken in the attempt.
 3. **Wait:** sleep `poll` and retry; inotify on the same `tickets/` dirs wakes it early (a hold
    ends by unlocking, then unlinking its ticket).

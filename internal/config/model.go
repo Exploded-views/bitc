@@ -92,7 +92,8 @@ type Host struct {
 	Poll              time.Duration
 	MemoryFloor       Size
 	ReservationWindow time.Duration
-	UnknownPools      string // "refuse" | "default"
+	IOPressureMax     float64 // percent of PSI io "full avg60" (0 to 100); 0: pools without their own key do no IO admission
+	UnknownPools      string  // "refuse" | "default"
 	Grace             time.Duration
 	MaxSignalWait     time.Duration
 	HistoryMax        Size
@@ -109,6 +110,7 @@ type Pool struct {
 	Wait             time.Duration
 	Timeout          time.Duration  // 0: no limit on a local run
 	Memory           Size           // 0: no memory admission
+	IOPressureMax    *float64       // the pool's own io_pressure_max (percent); nil: the host's (IOPressureLimit)
 	Groups           map[string]int // group -> units consumed
 	GroupsMax        map[string]int // group -> most units a run may ask for with --units (absent: the group's units)
 	Providers        []string       // effective list, host order
@@ -122,6 +124,15 @@ type Pool struct {
 	RemoteSize       map[string]string // provider type -> size key
 	RemoteTimeout    time.Duration
 	Remote           *PoolRemote // repo [pools.<p>.remote], nil if absent
+}
+
+// IOPressureLimit is the pool's effective io_pressure_max in percent: its own key if set (0 turns
+// the check off for this pool), else the host's. 0 means no IO pressure admission.
+func (p *Pool) IOPressureLimit(h Host) float64 {
+	if p.IOPressureMax != nil {
+		return *p.IOPressureMax
+	}
+	return h.IOPressureMax
 }
 
 type Hooks struct {

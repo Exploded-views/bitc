@@ -70,15 +70,28 @@ type Memory struct {
 	FloorMiB     int64  `json:"floor_mib"`
 }
 
+// IOPressure is the PSI io pressure beside the memory figure. It is present only when some
+// io_pressure_max is configured (the host's or a pool's), so a report without one is unchanged.
+type IOPressure struct {
+	FullAvg60 float64 `json:"full_avg60"` // percent, PSI "full avg60" of /proc/pressure/io; 0 when not readable
+	Readable  bool    `json:"readable"`
+	Source    string  `json:"source"`
+	Max       float64 `json:"max"` // the host's io_pressure_max in percent; 0: none
+	// Pools holds the limit of each pool whose own io_pressure_max differs from the host's and is above 0.
+	Pools map[string]float64 `json:"pools,omitempty"`
+}
+
 // Report is `status --json` (docs/status.schema.json).
 type Report struct {
-	Version string   `json:"version"`
-	Time    string   `json:"time"`
-	Pools   []Pool   `json:"pools"`
-	Groups  []Group  `json:"groups"`
-	Memory  Memory   `json:"memory"`
-	Legacy  []string `json:"legacy,omitempty"`
-	Remote  any      `json:"remote,omitempty"`
+	Version string  `json:"version"`
+	Time    string  `json:"time"`
+	Pools   []Pool  `json:"pools"`
+	Groups  []Group `json:"groups"`
+	Memory  Memory  `json:"memory"`
+	// IOPressure is absent unless an io_pressure_max is configured.
+	IOPressure *IOPressure `json:"io_pressure,omitempty"`
+	Legacy     []string    `json:"legacy,omitempty"`
+	Remote     any         `json:"remote,omitempty"`
 }
 
 // RemoteSection fills Report.Remote (set by the remote status code).
@@ -185,11 +198,64 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 	}
 	avail, ok, src := admit.ReadMemory(root)
 	r.Memory = Memory{AvailableMiB: avail >> 20, Readable: ok, Source: src, FloorMiB: int64(e.Host.MemoryFloor) >> 20}
+	r.IOPressure = ioPressure(e, root)
 	r.Legacy = redactAll(red, admit.LegacyHolders(e.Compat))
 	if RemoteSection != nil {
 		r.Remote = RemoteSection(e)
 	}
 	return r
+}
+
+// ioConfigured reports whether the host or any pool sets an io_pressure_max above 0.
+func ioConfigured(e *config.Effective) bool {
+	if e.Host.IOPressureMax > 0 {
+		return true
+	}
+	for _, p := range e.Pools {
+		if v := p.IOPressureMax; v != nil && *v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ioPressure is the report's io_pressure object, nil when no limit is configured.
+func ioPressure(e *config.Effective, root string) *IOPressure {
+	if !ioConfigured(e) {
+		return nil
+	}
+	full, ok, src := admit.ReadIOPressure(root)
+	io := &IOPressure{FullAvg60: full, Readable: ok, Source: src, Max: e.Host.IOPressureMax}
+	for n, p := range e.Pools {
+		if v := p.IOPressureMax; v != nil && *v > 0 && *v != e.Host.IOPressureMax {
+			if io.Pools == nil {
+				io.Pools = map[string]float64{}
+			}
+			io.Pools[n] = *v
+		}
+	}
+	return io
+}
+
+// text is the "io pressure: ..." line: "3.25% full avg60 (src), max 20%, heavy 7.5%".
+func (p *IOPressure) text() string {
+	if !p.Readable {
+		return fmt.Sprintf("io pressure: unreadable (%s)", p.Source)
+	}
+	max := "off"
+	if p.Max > 0 {
+		max = strconv.FormatFloat(p.Max, 'g', -1, 64) + "%"
+	}
+	line := fmt.Sprintf("io pressure: %.2f%% full avg60 (%s), max %s", p.FullAvg60, p.Source, max)
+	names := make([]string, 0, len(p.Pools))
+	for n := range p.Pools {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		line += fmt.Sprintf(", %s %s%%", n, strconv.FormatFloat(p.Pools[n], 'g', -1, 64))
+	}
+	return line
 }
 
 // legacyHolders attributes each held <legacy_dir>/locks/<pool>.<n>.lock (the lock admission
@@ -318,6 +384,9 @@ func (r Report) Text(w io.Writer) {
 		fmt.Fprintf(w, "memory: %d MiB available (%s), floor %d MiB\n", r.Memory.AvailableMiB, r.Memory.Source, r.Memory.FloorMiB)
 	} else {
 		fmt.Fprintf(w, "memory: unreadable (%s)\n", r.Memory.Source)
+	}
+	if r.IOPressure != nil {
+		fmt.Fprintln(w, r.IOPressure.text())
 	}
 	for _, x := range r.Legacy {
 		fmt.Fprintf(w, "legacy: %s\n", x)

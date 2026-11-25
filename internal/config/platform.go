@@ -9,7 +9,7 @@ import (
 var platformGOOS = runtime.GOOS
 
 // checkPlatform refuses, off Linux, the keys a non-Linux client build cannot honour: a pool's
-// memory admission (/proc/meminfo, cgroup v2) and every built-in remote provider (their agent, sweep and
+// memory admission (/proc/meminfo, cgroup v2), IO pressure admission (/proc/pressure/io) and every built-in remote provider (their agent, sweep and
 // money rails are exercised on Linux only). A darwin build runs local pools and exec plugin providers (docs/spec.md 1).
 func checkPlatform(p *problems, e *Effective, goos string) {
 	if goos == "linux" {
@@ -24,9 +24,15 @@ func checkPlatform(p *problems, e *Effective, goos string) {
 		pools = append(pools, n)
 	}
 	sort.Strings(pools)
+	if e.Host.IOPressureMax > 0 {
+		p.addf("%s: host.io_pressure_max: io pressure admission runs on Linux only (this is a %s build)", file, goos)
+	}
 	for _, n := range pools {
 		if e.Pools[n].Memory > 0 {
 			p.addf("%s: pools.%s.memory: memory admission runs on Linux only (this is a %s build)", file, n, goos)
+		}
+		if v := e.Pools[n].IOPressureMax; v != nil && *v > 0 {
+			p.addf("%s: pools.%s.io_pressure_max: io pressure admission runs on Linux only (this is a %s build)", file, n, goos)
 		}
 	}
 	types := append([]string(nil), e.platformRefused...) // not decoded off Linux (applyHost)

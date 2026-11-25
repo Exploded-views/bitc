@@ -46,10 +46,10 @@ func TestIOPressureMaxRejectsOutOfRangeAndNonNumbers(t *testing.T) {
 	for host, frags := range map[string][]string{
 		"[host]\nio_pressure_max = -1\n":                    {"host.io_pressure_max", "0 to 100"},
 		"[host]\nio_pressure_max = 100.5\n":                 {"host.io_pressure_max", "0 to 100"},
-		"[host]\nio_pressure_max = \"20%\"\n":               {"io_pressure_max"},
+		"[host]\nio_pressure_max = \"20%\"\n":               {"cannot decode TOML string"},
 		"[pools]\nheavy = { io_pressure_max = 101 }\n":      {"pools.heavy.io_pressure_max", "0 to 100"},
 		"[pools]\nheavy = { io_pressure_max = -0.5 }\n":     {"pools.heavy.io_pressure_max", "0 to 100"},
-		"[pools]\nheavy = { io_pressure_max = \"high\" }\n": {"io_pressure_max"},
+		"[pools]\nheavy = { io_pressure_max = \"high\" }\n": {"cannot decode TOML string"},
 	} {
 		_, err := newFixture(t, "version = 1\n"+host, "").load()
 		expect78(t, err, frags...)

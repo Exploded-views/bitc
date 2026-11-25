@@ -15,6 +15,7 @@ version = 1
 
 [host]
 memory_floor = "6GiB"          # a pool that sets memory holds a job back below this much free memory
+# io_pressure_max = 20           # percent (0 to 100) of PSI io full avg60; above it runs wait. Unset or 0: off. Linux only
 
 [pools.lint]
 slots = 1
@@ -24,7 +25,13 @@ slots = 1
 wait = "1h"
 memory = "8GiB"                # an admission reservation, not a limit on the command
 timeout = "2h"                 # ends a local run after 2h (exit 124); unset: no limit
+# io_pressure_max = 10           # this pool's own max; overrides [host]; 0 turns it off here
 ```
+
+`io_pressure_max` is a float from 0 to 100, in percent of the PSI `full avg60` figure of
+`/proc/pressure/io`; a value outside that range, or a string, is a config error (78), as it is on
+macOS. A pressure above the max holds a run back (`STARVED <pool> (io pressure: ...)`, exit 75 when
+its wait ends); a pressure at the max admits. See [`concepts.md`](concepts.md).
 
 `timeout` is a duration (`30s`, `2h`, `1h30m`; not `0s`). It ends a **local** run that is still
 going that long after its command started, with the same SIGTERM, grace and SIGKILL as a signal, and

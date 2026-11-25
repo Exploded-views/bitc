@@ -70,6 +70,13 @@ func Doctor(e *config.Effective, l state.Layout, out io.Writer) (failed bool) {
 	} else if runtime.GOOS == "linux" { // elsewhere a pool's memory key is a config error
 		line("warn", "meminfo", "cannot read "+src+"; memory admission admits with a warning")
 	}
+	if ioConfigured(e) { // PSI is checked only where an io_pressure_max asks for it
+		if full, ok, src := admit.ReadIOPressure(root); ok {
+			line("ok", "io pressure", fmt.Sprintf("%.2f%% full avg60 (%s)", full, src))
+		} else {
+			line("warn", "io pressure", "cannot read PSI full avg60 from "+src+"; io pressure admission admits with a warning")
+		}
+	}
 	var st unix.Statfs_t
 	if unix.Statfs(l.Root, &st) == nil && onTmpfs(&st) {
 		line("warn", "state dir", "is on tmpfs: tickets and history vanish on reboot")

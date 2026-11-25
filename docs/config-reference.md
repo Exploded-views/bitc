@@ -10,6 +10,7 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `host.poll` | host | `5s` |
 | `host.memory_floor` | host | `6GiB` |
 | `host.reservation_window` | host | `60s` |
+| `host.io_pressure_max` | host | unset |
 | `host.unknown_pools` | host | `refuse` |
 | `host.grace` | host | `10s` |
 | `host.max_signal_wait` | host | `10m` |
@@ -25,6 +26,7 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `pools.<pool>.wait` | narrow | `10m` |
 | `pools.<pool>.timeout` | host | unset |
 | `pools.<pool>.memory` | host | unset |
+| `pools.<pool>.io_pressure_max` | host | unset |
 | `pools.<pool>.groups` | host | unset |
 | `pools.<pool>.groups_max` | host | unset |
 | `pools.<pool>.providers` | host | `["local"]` |

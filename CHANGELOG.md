@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- IO pressure admission. `io_pressure_max`, set under `[host]` for every pool or in a pool (the
+  pool's value wins; `0` turns it off for that pool), is a percentage from 0 to 100 of the PSI
+  `full avg60` figure in `/proc/pressure/io`. A run that would be admitted waits in FIFO order
+  while the pressure is above the max, and if its wait ends it exits 75 with `STARVED <pool> (io
+  pressure: 35.50% full avg60, max 20%)`. Where the kernel has no PSI the check is skipped with a
+  warning (and a `bitc doctor` warning), never an error. `bitc status` shows the pressure beside
+  `MemAvailable`, and `bitc status --json` gains an optional `io_pressure` object. On macOS the key
+  is a config error (exit 78), like a pool's `memory`
+  ([#10](https://github.com/Exploded-views/bitc/issues/10)).
+
 ## [0.1.5] - 2026-11-16
 
 ### Added
