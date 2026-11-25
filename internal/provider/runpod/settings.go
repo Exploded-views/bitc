@@ -8,10 +8,86 @@ import (
 	"github.com/Exploded-views/bitc/internal/config"
 )
 
+// CPU is one CPU type a size can be created on, with the vcpu count and price that go with it.
+type CPU struct {
+	CPUType    string
+	VCPU       int
+	USDPerHour config.Micros
+}
+
+// maxFallback bounds a size's fallback list (spec 8.7).
+const maxFallback = 4
+
+// Size is the preferred CPU type (the three flat fields) and, in order, the types to try when
+// the one before has no capacity.
 type Size struct {
 	CPUType    string
 	VCPU       int
 	USDPerHour config.Micros
+	Fallback   []CPU
+}
+
+// Chain is the preferred type followed by the fallbacks, in the order a create tries them.
+func (z Size) Chain() []CPU {
+	return append([]CPU{{z.CPUType, z.VCPU, z.USDPerHour}}, z.Fallback...)
+}
+
+// Worst is the highest price of any type in the chain: what a create of this size could cost.
+func (z Size) Worst() config.Micros {
+	h := z.USDPerHour
+	for _, c := range z.Fallback {
+		h = max(h, c.USDPerHour)
+	}
+	return h
+}
+
+// decodeCPU reads {cpu_type, vcpu, usd_per_hour} (exactly those keys) from t, ignoring the
+// extra keys named in skip. A fallback entry's price must be above zero.
+func decodeCPU(t map[string]any, skip int, positivePrice bool) (CPU, bool) {
+	ct, _ := t["cpu_type"].(string)
+	vcpu, _ := t["vcpu"].(int64)
+	price, perr := config.ParseMoney(t["usd_per_hour"])
+	if ct == "" || vcpu < 1 || perr != nil || len(t)-skip != 3 || (positivePrice && price <= 0) {
+		return CPU{}, false
+	}
+	return CPU{ct, int(vcpu), price}, true
+}
+
+// decodeFallback reads sizes.<name>.fallback: one to maxFallback tables, each a CPU type not
+// already in the chain.
+func decodeFallback(name string, raw any, preferred string) ([]CPU, error) {
+	var list []map[string]any
+	switch l := raw.(type) {
+	case []map[string]any:
+		list = l
+	case []any:
+		for i, e := range l {
+			t, ok := e.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("sizes.%s.fallback[%d] needs exactly cpu_type, vcpu and usd_per_hour", name, i)
+			}
+			list = append(list, t)
+		}
+	default:
+		return nil, fmt.Errorf("sizes.%s.fallback must be a list of 1 to %d tables", name, maxFallback)
+	}
+	if len(list) < 1 || len(list) > maxFallback {
+		return nil, fmt.Errorf("sizes.%s.fallback must be a list of 1 to %d tables", name, maxFallback)
+	}
+	seen := map[string]bool{preferred: true}
+	out := make([]CPU, 0, len(list))
+	for i, t := range list {
+		c, ok := decodeCPU(t, 0, true)
+		if !ok {
+			return nil, fmt.Errorf("sizes.%s.fallback[%d] needs exactly cpu_type, a vcpu >= 1 and a usd_per_hour > 0", name, i)
+		}
+		if seen[c.CPUType] {
+			return nil, fmt.Errorf("sizes.%s.fallback[%d]: cpu_type %q is already in the size's chain", name, i, c.CPUType)
+		}
+		seen[c.CPUType] = true
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 type Settings struct {
@@ -73,13 +149,23 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 					return s, fmt.Errorf("size key %q must match [a-z0-9]{1,10}", name)
 				}
 				t, ok := v.(map[string]any)
-				ct, _ := t["cpu_type"].(string)
-				vcpu, _ := t["vcpu"].(int64)
-				price, perr := config.ParseMoney(t["usd_per_hour"])
-				if !ok || ct == "" || vcpu < 1 || perr != nil || len(t) != 3 {
-					return s, fmt.Errorf("sizes.%s needs exactly cpu_type, vcpu and usd_per_hour", name)
+				fbRaw, hasFB := t["fallback"]
+				skip := 0
+				if hasFB {
+					skip = 1
 				}
-				s.Sizes[name] = Size{CPUType: ct, VCPU: int(vcpu), USDPerHour: price}
+				c, good := decodeCPU(t, skip, false)
+				if !ok || !good {
+					return s, fmt.Errorf("sizes.%s needs exactly cpu_type, vcpu and usd_per_hour (and optionally fallback)", name)
+				}
+				z := Size{CPUType: c.CPUType, VCPU: c.VCPU, USDPerHour: c.USDPerHour}
+				if hasFB {
+					var ferr error
+					if z.Fallback, ferr = decodeFallback(name, fbRaw, z.CPUType); ferr != nil {
+						return s, ferr
+					}
+				}
+				s.Sizes[name] = z
 			}
 		default:
 			return s, fmt.Errorf("unknown key %s", k)
@@ -97,13 +183,11 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 	return s, nil
 }
 
-// highest is the price for unknown size keys (spec 8.7).
+// highest is the price for unknown size keys (spec 8.7): the dearest type of any size, fallbacks included.
 func (s Settings) highest() config.Micros {
 	var h config.Micros
 	for _, z := range s.Sizes {
-		if z.USDPerHour > h {
-			h = z.USDPerHour
-		}
+		h = max(h, z.Worst())
 	}
 	return h
 }

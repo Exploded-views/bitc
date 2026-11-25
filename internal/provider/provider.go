@@ -148,6 +148,12 @@ type Handle struct {
 	// Created is when the resource began to bill, when that is before Launch returned (Sprites:
 	// the create's 201, ahead of provisioning); zero means Launch's return.
 	Created time.Time
+	// USDPerHour is the price of the resource Launch actually created, when that can differ from
+	// what Estimate assumed (RunPod: a fallback CPU type); zero means the estimate stands. The
+	// core restates the job's estimate from it, so the ledger books the created type's cost.
+	USDPerHour config.Micros
+	// Note is one line for the caller's stderr about how the resource was created ("" for none).
+	Note string
 }
 
 type Phase string

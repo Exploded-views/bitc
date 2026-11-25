@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- RunPod sizes can list fallback CPU types. A `[providers.runpod]` size may add
+  `fallback = [{ cpu_type = "...", vcpu = N, usd_per_hour = X }, ...]` (one to four entries, each
+  with its own vcpu and price). When the preferred type has no capacity, the create tries the
+  fallbacks in order; any other error still ends the create. The cap check assumes the dearest
+  type, the ledger books the price of the type that was created, and one stderr line names the
+  size and the type ([#8](https://github.com/Exploded-views/bitc/issues/8)).
+
 ## [0.1.5] - 2026-11-16
 
 ### Added

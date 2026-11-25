@@ -74,6 +74,19 @@ type Interrupted struct{ Sig syscall.Signal }
 
 func (i Interrupted) Error() string { return fmt.Sprintf("interrupted by signal %d", int(i.Sig)) }
 
+// adoptHandle takes what Launch says about the resource it created: a price different from the
+// estimate's (a fallback CPU type) restates the job's estimate at that price for the span, which
+// is what the ledger's end line books; a note is printed. The reservation made before the create
+// keeps its higher estimate until the job ends, so the caps never see less than was reserved.
+func (j *Job) adoptHandle(h provider.Handle) {
+	if h.USDPerHour > 0 && j.Spec != nil {
+		j.Estimate = config.Micros(float64(h.USDPerHour) * time.Until(j.Spec.Expiry).Hours())
+	}
+	if h.Note != "" {
+		j.Note("%s", h.Note)
+	}
+}
+
 // Note prints "bitc: <provider>: <msg>".
 func (j *Job) Note(format string, a ...any) {
 	fmt.Fprintf(j.Stderr, "bitc: %s: %s\n", j.Type, fmt.Sprintf(format, a...))
@@ -112,6 +125,7 @@ func basicRun(ctx context.Context, j *Job) (int, bool, error) {
 		return 0, false, err
 	}
 	j.Handle, j.Created = &h, time.Now() // a resource exists: from here on, never a fallback (spec 8.2)
+	j.adoptHandle(h)
 	j.Cleanup = append(j.Cleanup, func() { _ = j.Prov.Teardown(context.Background(), h.ID) })
 	j.Info("%s job %s on %s (%s) at %.12s", j.Spec.Pool, j.Spec.Job, h.Name, j.Spec.SizeKey, j.Spec.Sha)
 	res, err := j.Prov.Watch(ctx, h, sink{j})
