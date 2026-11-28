@@ -396,7 +396,8 @@ func (r *Runner) resetRefusals() {
 // that escapes the name once. A 2xx means the Sprite is gone. A 404 is confirmed by listing
 // the kit's Sprites (the server's prefix filter only ever sees the plain NamePrefix, never the odd
 // name) and matching the name ignoring case, because a server whose delete route rejects an odd name
-// it accepted at create can answer 404 for a Sprite that still runs, and may list it in another case:
+// it accepted at create can answer 404 for a Sprite that still runs, and may list it in another case
+// (the listing must still carry NamePrefix as written: the client drops any other prefix spelling):
 // a Sprite still listed, or a list that fails, is an error. A name outside NamePrefix cannot be found
 // by that list, so its 404 is an error too. A name with any byte outside ASCII is never confirmed
 // (the server may list it in another Unicode form, which no case-fold matches), so its 404 is an

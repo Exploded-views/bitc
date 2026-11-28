@@ -80,6 +80,8 @@ func TestDeleteAnyFallback404MatchesANormalisedListing(t *testing.T) {
 		wantErr  string // "" means deleteAny returns nil
 		noList   bool
 	}{
+		// row a keeps NamePrefix as written: Client.ListSprites (sprites/client.go) drops a listed
+		// name whose prefix is in another case, so only the part after the prefix can differ here
 		{"a: listed upper-cased", NamePrefix + "t1-a b", NamePrefix + strings.ToUpper("t1-a b"), "still listed", false},
 		{"b: non-ASCII, listed decomposed", NamePrefix + "t1-caf" + string(rune(0x00e9)),
 			NamePrefix + "t1-cafe" + string(rune(0x0301)), "non-ASCII name", true},
