@@ -81,8 +81,9 @@ func run(args []string) {
 }
 
 // deps is what the gate asks of the system. realDeps, set once at package initialisation from
-// plain functions, is what the gate process uses, so the path to the exec builds no closure, map
-// or interface and allocates nothing beyond what the system calls themselves do. A test passes
+// plain functions, is what the gate process uses, so the seams add no closure, map, interface or
+// allocation beyond what the gate already made before (the QUIT goroutine's closure, the errno
+// that errors.As moves to the heap, and the test-only withoutHold slice). A test passes
 // fakes to decide and so counts the gate's logic in-process. No seam takes a pointer or a slice of
 // the gate's own buffers (a call through a func value would move them to the heap): fstatMode
 // returns the mode, read returns the byte, write takes the bytes as an array and a length.

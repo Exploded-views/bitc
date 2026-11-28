@@ -345,8 +345,11 @@ func TestDecideReportsAnExecFailureAsFourLittleEndianBytes(t *testing.T) {
 	if code := decide(goodArgs, &f.d); code != 127 {
 		t.Errorf("exit %d, want 127", code)
 	}
-	last := f.writes[len(f.writes)-1]
-	if len(f.writes) != 2 || last.fd != statusFd || !slices.Equal(last.b, []byte{1, 2, 3, 4}) {
+	if len(f.writes) != 2 {
+		t.Fatalf("writes %v, want the hello then the errno", f.writes)
+	}
+	last := f.writes[1]
+	if last.fd != statusFd || !slices.Equal(last.b, []byte{1, 2, 3, 4}) {
 		t.Errorf("writes %v, want the hello then 01 02 03 04 on statusfd", f.writes)
 	}
 }
@@ -354,12 +357,18 @@ func TestDecideReportsAnExecFailureAsFourLittleEndianBytes(t *testing.T) {
 func TestDecideReportsENOENTAndAWrappedErrno(t *testing.T) {
 	f := newFake()
 	decide(goodArgs, &f.d)
+	if len(f.writes) != 2 {
+		t.Fatalf("writes %v, want the hello then the errno", f.writes)
+	}
 	if got := f.writes[1].b; !slices.Equal(got, []byte{byte(syscall.ENOENT), 0, 0, 0}) {
 		t.Errorf("errno bytes %v, want ENOENT", got)
 	}
 	f = newFake()
 	f.execErr = fmt.Errorf("exec: %w", syscall.EACCES)
 	decide(goodArgs, &f.d)
+	if len(f.writes) != 2 {
+		t.Fatalf("writes %v, want the hello then the errno", f.writes)
+	}
 	if got := f.writes[1].b; !slices.Equal(got, []byte{byte(syscall.EACCES), 0, 0, 0}) {
 		t.Errorf("wrapped errno bytes %v, want EACCES", got)
 	}
@@ -371,6 +380,9 @@ func TestDecideAnExecErrorThatIsNoErrnoIsEINVAL(t *testing.T) {
 		f.execErr = err
 		if code := decide(goodArgs, &f.d); code != 127 {
 			t.Errorf("%v: exit %d, want 127", err, code)
+		}
+		if len(f.writes) != 2 {
+			t.Fatalf("%v: writes %v, want the hello then the errno", err, f.writes)
 		}
 		if got := f.writes[1].b; !slices.Equal(got, []byte{byte(syscall.EINVAL), 0, 0, 0}) {
 			t.Errorf("%v: errno bytes %v, want EINVAL", err, got)
@@ -440,7 +452,7 @@ func TestDecideHoldOpenFailureExits125(t *testing.T) {
 
 func TestDecideHoldReadEOFOrErrorExits125(t *testing.T) {
 	for _, stage := range []string{HoldHello, HoldExec} {
-		for name, res := range map[string]readRes{"eof": {0, nil}, "error": {-1, syscall.EIO}} {
+		for name, res := range map[string]readRes{"eof": {0, nil}, "error": {-1, syscall.EIO}, "byte and error": {1, syscall.EIO}} {
 			f := newFake()
 			f.holdAt(stage)
 			f.reads[holdFd] = []readRes{res}
