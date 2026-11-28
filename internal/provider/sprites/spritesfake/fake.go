@@ -96,6 +96,7 @@ type task struct{ expires time.Time }
 
 type sprite struct {
 	id, name, org string
+	listAs        string // when set, the listing shows the name under this spelling (ListAs)
 	created       time.Time
 	status        string
 	labels        map[string]string
@@ -447,6 +448,17 @@ func (f *Fake) AddSprite(name, org string, created time.Time) {
 	defer f.mu.Unlock()
 	f.seq++
 	f.sprites[name] = &sprite{id: fmt.Sprintf("sp%d", f.seq), name: name, org: org, created: created.UTC(), status: "cold", static: true, tasks: map[string]task{}}
+}
+
+// ListAs makes the listing show the Sprite name under another spelling (another case, another
+// Unicode form), as a server that normalises names might. Only the listing changes: the Sprite is
+// still held, found and deleted under name. "" turns it off.
+func (f *Fake) ListAs(name, spelling string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sprites[name]; s != nil {
+		s.listAs = spelling
+	}
 }
 
 // AddConnection adds a Connector (an OAuth connection) to the org.
@@ -947,7 +959,11 @@ func (f *Fake) list(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []map[string]any{}
 	for _, n := range names {
-		items = append(items, f.view(f.sprites[n]))
+		v := f.view(f.sprites[n])
+		if as := f.sprites[n].listAs; as != "" {
+			v["name"] = as
+		}
+		items = append(items, v)
 	}
 	out["sprites"] = items
 	writeJSON(w, 200, out)

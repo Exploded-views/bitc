@@ -62,6 +62,66 @@ func TestDeleteAnyDeletesOddNames(t *testing.T) {
 	}
 }
 
+func TestDeleteAnyFallback404MatchesANormalisedListing(t *testing.T) {
+	ctx := context.Background()
+	lists := func(r *rig) int {
+		n := 0
+		for _, c := range r.f.Calls() {
+			if c.Method == "GET" && c.Path == "/v1/sprites" {
+				n++
+			}
+		}
+		return n
+	}
+	cases := []struct {
+		name     string
+		sprite   string // the Sprite's name; "" adds none
+		listedAs string // the spelling the listing shows; "" leaves it
+		wantErr  string // "" means deleteAny returns nil
+		noList   bool
+	}{
+		// row a keeps NamePrefix as written: Client.ListSprites (sprites/client.go) drops a listed
+		// name whose prefix is in another case, so only the part after the prefix can differ here
+		{"a: listed upper-cased", NamePrefix + "t1-a b", NamePrefix + strings.ToUpper("t1-a b"), "still listed", false},
+		{"b: non-ASCII, listed decomposed", NamePrefix + "t1-caf" + string(rune(0x00e9)),
+			NamePrefix + "t1-cafe" + string(rune(0x0301)), "non-ASCII name", true},
+		{"c: really gone", "", "", "", false},
+		{"d: listed under the same spelling", NamePrefix + "t1-a;b", "", "still listed", false},
+		// the edges of the byte check: 0x7f is ASCII, so its 404 is confirmed by the list; a lone
+		// 0x80 byte and U+0080 are not ASCII, so theirs never is
+		{"e: DEL is ASCII", NamePrefix + "t1-a\x7f", "", "still listed", false},
+		{"f: a lone 0x80 byte", NamePrefix + "t1-a\x80", "", "non-ASCII name", true},
+		{"g: U+0080", NamePrefix + "t1-a" + string(rune(0x80)), "", "non-ASCII name", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			name := tc.sprite
+			if name == "" {
+				name = NamePrefix + "t1-a,b"
+			} else {
+				r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+				if tc.listedAs != "" {
+					r.f.ListAs(name, tc.listedAs)
+				}
+			}
+			r.f.Behave("delete-404-keep")
+			before := lists(r)
+			err := deleteAny(ctx, r.c, name)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("deleteAny(%q) = %v, want nil", name, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("deleteAny(%q) = %v, want an error naming it and saying %q", name, err, tc.wantErr)
+			}
+			if tc.noList && lists(r) != before {
+				t.Fatalf("%d list calls, want none", lists(r)-before)
+			}
+		})
+	}
+}
+
 func TestDeleteAnyConfirmsAFallback404(t *testing.T) {
 	const name = NamePrefix + "t1-a b"
 	ctx := context.Background()
