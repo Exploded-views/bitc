@@ -597,6 +597,10 @@ func probeRetention(ctx context.Context, e *Env) Outcome {
 		rerr := e.TryRestore(ctx, name, id)
 		o.Restore[id] = codeOf(rerr)
 	}
+	// A recreate listed under the name in another case is missed here (the client filters by the
+	// exact name); the final sweep's Leftovers catches it (listKit matches the kit prefix in any case).
+	// The probe then reports no recreate (its own result is wrong), and the Sprite is left for the
+	// final sweep to report, not deleted.
 	if left, err := e.API.ListSprites(ctx, name); err == nil {
 		for _, s := range left {
 			if s.Name == name {

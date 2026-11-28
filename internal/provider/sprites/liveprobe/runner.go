@@ -394,10 +394,9 @@ func (r *Runner) resetRefusals() {
 // deleteAny deletes name through the client; when the client refuses the name as invalid (the
 // server may still have accepted it, which is what probe 13 looks for) it sends a raw DELETE
 // that escapes the name once. A 2xx means the Sprite is gone. A 404 is confirmed by listing
-// the kit's Sprites (the server's prefix filter only ever sees the plain NamePrefix, never the odd
-// name) and matching the name ignoring case, because a server whose delete route rejects an odd name
-// it accepted at create can answer 404 for a Sprite that still runs, and may list it in another case
-// (the listing must still carry NamePrefix as written: the client drops any other prefix spelling):
+// the kit's Sprites (listKit: the org's listing, kept by NamePrefix in any case) and matching the name
+// ignoring case, because a server whose delete route rejects an odd name it accepted at create can
+// answer 404 for a Sprite that still runs, and may list it in another case, the prefix included:
 // a Sprite still listed, or a list that fails, is an error. A name outside NamePrefix cannot be found
 // by that list, so its 404 is an error too. A name with any byte outside ASCII is never confirmed
 // (the server may list it in another Unicode form, which no case-fold matches), so its 404 is an
@@ -423,7 +422,7 @@ func deleteAny(ctx context.Context, api API, name string) error {
 			return fmt.Errorf("raw delete of %q answered 404 and that cannot be confirmed: non-ASCII name", name)
 		}
 	}
-	listed, lerr := api.ListSprites(ctx, NamePrefix)
+	listed, lerr := listKit(ctx, api)
 	if lerr != nil {
 		return fmt.Errorf("raw delete of %q answered 404 and that could not be confirmed: %w", name, lerr)
 	}
@@ -433,6 +432,29 @@ func deleteAny(ctx context.Context, api API, name string) error {
 		}
 	}
 	return nil
+}
+
+// listKit lists the org's Sprites whose name starts with NamePrefix in any ASCII case, whole name
+// included. Client.ListSprites keeps a name only when its prefix matches the one asked for in the
+// exact case, and the server's prefix semantics are unverified, so a kit Sprite the server lists as
+// "BITCPROOF-S0-..." would be invisible to a call with NamePrefix. This asks for the whole org
+// (ListSprites still applies its org guard and its page cap) and filters here. The kit still never
+// deletes a Sprite listed that way: its name does not start with NamePrefix as written, so the
+// sweeps report it as a leftover and leave it, and deleteAny refuses a 404 on it.
+func listKit(ctx context.Context, api API) ([]sprites.Sprite, error) {
+	all, err := api.ListSprites(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []sprites.Sprite
+	for _, s := range all {
+		// EqualFold folds Unicode, but it can only match ASCII here: NamePrefix is ASCII, and a
+		// non-ASCII byte in the 13-byte slice leaves fewer runes than the prefix, so it cannot be equal.
+		if len(s.Name) >= len(NamePrefix) && strings.EqualFold(s.Name[:len(NamePrefix)], NamePrefix) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // nameRE is the client's Sprite name rule (the client keeps its own copy unexported).
@@ -600,13 +622,20 @@ func (r *Runner) Run(ctx context.Context) RunResult {
 	defer cancel()
 
 	// an earlier run's Sprites would break the one-live-Sprite rule and the spend cap
-	left, err := r.api.ListSprites(ctx, NamePrefix)
+	left, err := listKit(ctx, r.api)
 	if err != nil {
 		rep.Fatal = "pre-run sweep: could not list Sprites: " + errText(err)
 		return RunResult{Report: rep, Exit: ExitProbe}
 	}
 	for _, s := range left {
 		rep.Preexisting = append(rep.Preexisting, s.Name)
+		if !strings.HasPrefix(s.Name, NamePrefix) {
+			// listed with the prefix in another case: reported, never sent a DELETE (see listKit)
+			r.logf("LOUD: %s is listed with the kit prefix in another case and is not deleted", s.Name)
+			rep.Fatal = "pre-run sweep: " + s.Name + " is listed with the kit prefix in another case; not deleted"
+			rep.Leftovers = append(rep.Leftovers, s.Name)
+			return finish(ExitProbe)
+		}
 		r.logf("deleting %s, left by an earlier run", s.Name)
 		if err := r.deleteWithRetry(s.Name); err != nil {
 			rep.Fatal = "pre-run sweep: could not delete " + s.Name + ": " + errText(err)
@@ -806,7 +835,7 @@ func (r *Runner) runProbe(ctx context.Context, p Probe, env *Env, hasSprite bool
 func (r *Runner) finalize(rep *Report) {
 	sctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	left, err := r.api.ListSprites(sctx, NamePrefix)
+	left, err := listKit(sctx, r.api)
 	switch {
 	case err != nil:
 		rep.Leftovers = append(rep.Leftovers, "(final sweep could not list Sprites: "+errText(err)+")")
@@ -818,6 +847,10 @@ func (r *Runner) finalize(rep *Report) {
 			}
 			if !already {
 				rep.Leftovers = append(rep.Leftovers, s.Name)
+			}
+			if !strings.HasPrefix(s.Name, NamePrefix) {
+				r.logf("LOUD: leftover %s is listed with the kit prefix in another case and is not deleted", s.Name)
+				continue
 			}
 			if err := r.deleteWithRetry(s.Name); err != nil {
 				r.logf("LOUD: leftover %s could not be deleted: %s", s.Name, errText(err))
@@ -837,7 +870,7 @@ func (r *Runner) finalize(rep *Report) {
 		}
 		c.Seconds = end.Sub(c.Created).Seconds()
 		for _, l := range rep.Leftovers {
-			c.LeftoverFound = c.LeftoverFound || l == c.Name
+			c.LeftoverFound = c.LeftoverFound || strings.EqualFold(l, c.Name)
 		}
 		total += c.Seconds
 		rep.Sprites = append(rep.Sprites, c)

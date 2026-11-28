@@ -157,7 +157,7 @@ func TestDeleteAnyConfirmsAFallback404(t *testing.T) {
 				}
 			}
 		}},
-		{"the list asks only for the kit prefix", func(t *testing.T, r *rig) {
+		{"the list asks for the whole org (listKit filters the kit prefix in any case)", func(t *testing.T, r *rig) {
 			r.f.AddSprite(name, r.f.Org(), r.clock.Now())
 			r.f.Behave("delete-404-keep")
 			if err := deleteAny(ctx, r.c, name); err == nil {
@@ -176,8 +176,8 @@ func TestDeleteAnyConfirmsAFallback404(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := q["prefix"]; len(got) != 1 || got[0] != NamePrefix {
-				t.Fatalf("list prefix = %q, want exactly %q", got, NamePrefix)
+			if got := q["prefix"]; len(got) != 1 || got[0] != "" {
+				t.Fatalf("list prefix = %q, want exactly one empty prefix", got)
 			}
 		}},
 		{"real 404", func(t *testing.T, r *rig) {
