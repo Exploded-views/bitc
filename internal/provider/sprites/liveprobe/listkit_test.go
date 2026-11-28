@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Exploded-views/bitc/internal/provider/sprites"
+	"github.com/Exploded-views/bitc/internal/provider/sprites/spritesfake"
 )
 
 // deletesNaming returns the DELETE requests that reached the fake and name sprite in any case.
@@ -89,6 +92,92 @@ func TestFinalSweepReportsAKitSpriteListedInAnotherCaseAndDoesNotDeleteIt(t *tes
 	}
 	if r.f.Status(stray) == "" {
 		t.Fatal("the Sprite is gone, it should still be live")
+	}
+}
+
+func TestFinalSweepMarksARunSpriteListedInAnotherCaseLeftoverFound(t *testing.T) {
+	r := newRig(t, nil)
+	var own, listed string
+	rep := r.runner(quick(1, gRO, time.Minute, func(ctx context.Context, e *Env) Outcome {
+		// the run's own Sprite: its delete answers 404 and the listing shows it upper-cased, so the
+		// kit cannot confirm the delete and leaves it
+		own = e.Sprite
+		listed = strings.ToUpper(own)
+		r.f.ListAs(own, listed)
+		r.f.BehaveN("delete-404-keep", 100)
+		return fine(ctx, e)
+	})).Run(context.Background())
+	if len(rep.Report.Leftovers) != 1 || rep.Report.Leftovers[0] != listed {
+		t.Fatalf("leftovers %v, want [%s]", rep.Report.Leftovers, listed)
+	}
+	if len(rep.Report.Sprites) != 1 || rep.Report.Sprites[0].Name != own {
+		t.Fatalf("sprites %+v, want one record for %s", rep.Report.Sprites, own)
+	}
+	if !rep.Report.Sprites[0].LeftoverFound {
+		t.Fatalf("record %+v: LeftoverFound is false, but the Sprite is in Leftovers as %s", rep.Report.Sprites[0], listed)
+	}
+}
+
+func TestListKitKeepsOnlyASCIIPrefixMatches(t *testing.T) {
+	r := newRig(t, nil)
+	const real = NamePrefix + "x-1"
+	// U+017F (long s) folds to "s" under Unicode simple folding; it must not stand in for the "s" of the prefix
+	listed := strings.Replace(real, "s0", string(rune(0x17f))+"0", 1) // U+017F, built from its code point to keep the file ASCII
+	if listed == real || strings.Contains(listed, "s0") {
+		t.Fatalf("test setup: %q", listed)
+	}
+	r.f.AddSprite(real, r.f.Org(), time.Now())
+	r.f.ListAs(real, listed)
+	got, err := listKit(context.Background(), r.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("listKit kept %+v, want none", got)
+	}
+	rep := r.runner(quick(1, gRO, time.Minute, fine)).Run(context.Background())
+	if len(rep.Report.Preexisting) != 0 || len(rep.Report.Leftovers) != 0 || rep.Exit != ExitOK {
+		t.Fatalf("preexisting %v leftovers %v exit %d fatal %q", rep.Report.Preexisting, rep.Report.Leftovers, rep.Exit, rep.Report.Fatal)
+	}
+	if d := deletesNaming(r, real); len(d) != 0 {
+		t.Fatalf("DELETE reached the fake for the Sprite: %v", d)
+	}
+	if r.f.Status(real) == "" {
+		t.Fatal("the Sprite is gone, it should still be live")
+	}
+}
+
+func TestListKitFollowsPagesAndFilters(t *testing.T) {
+	f := spritesfake.New(t, spritesfake.Options{PageSize: 1})
+	c, err := sprites.New(sprites.Options{APIBase: f.URL(), Org: f.Org(), Token: f.Token(), Timeout: 5 * time.Second, HandshakeTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const exact = NamePrefix + "old-1"
+	const upper = NamePrefix + "old-2"
+	for _, n := range []string{"aaa-other-1", exact, upper, "zzz-other-2"} {
+		f.AddSprite(n, f.Org(), time.Now())
+	}
+	f.ListAs(upper, strings.ToUpper(upper))
+	got, err := listKit(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range got {
+		names = append(names, s.Name)
+	}
+	if len(names) != 2 || names[0] != strings.ToUpper(upper) || names[1] != exact {
+		t.Fatalf("listKit = %v, want [%s %s] (sorted by name)", names, strings.ToUpper(upper), exact)
+	}
+	lists := 0
+	for _, call := range f.Calls() {
+		if call.Method == "GET" && call.Path == "/v1/sprites" {
+			lists++
+		}
+	}
+	if lists < 4 {
+		t.Fatalf("%d list calls, want at least 4 (one page per Sprite)", lists)
 	}
 }
 

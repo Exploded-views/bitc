@@ -448,6 +448,8 @@ func listKit(ctx context.Context, api API) ([]sprites.Sprite, error) {
 	}
 	var out []sprites.Sprite
 	for _, s := range all {
+		// EqualFold folds Unicode, but it can only match ASCII here: NamePrefix is ASCII, and a
+		// non-ASCII byte in the 13-byte slice leaves fewer runes than the prefix, so it cannot be equal.
 		if len(s.Name) >= len(NamePrefix) && strings.EqualFold(s.Name[:len(NamePrefix)], NamePrefix) {
 			out = append(out, s)
 		}
@@ -868,7 +870,7 @@ func (r *Runner) finalize(rep *Report) {
 		}
 		c.Seconds = end.Sub(c.Created).Seconds()
 		for _, l := range rep.Leftovers {
-			c.LeftoverFound = c.LeftoverFound || l == c.Name
+			c.LeftoverFound = c.LeftoverFound || strings.EqualFold(l, c.Name)
 		}
 		total += c.Seconds
 		rep.Sprites = append(rep.Sprites, c)
