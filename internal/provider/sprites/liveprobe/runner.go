@@ -391,20 +391,33 @@ func (r *Runner) resetRefusals() {
 	r.mu.Unlock()
 }
 
-// deleteAny deletes name through the client; when the client refuses the name as invalid (the
-// server may still have accepted it, which is what probe 13 looks for) it sends a raw DELETE
-// that escapes the name once. A 2xx means the Sprite is gone. A 404 is confirmed by listing
-// the kit's Sprites (listKit: the org's listing, kept by NamePrefix in any case) and matching the name
-// ignoring case, because a server whose delete route rejects an odd name it accepted at create can
-// answer 404 for a Sprite that still runs, and may list it in another case, the prefix included:
-// a Sprite still listed, or a list that fails, is an error. A name outside NamePrefix cannot be found
-// by that list, so its 404 is an error too. A name with any byte outside ASCII is never confirmed
-// (the server may list it in another Unicode form, which no case-fold matches), so its 404 is an
-// error and no list is sent.
+// deleteAny deletes name through the client and confirms it by the listing. The client answers nil
+// for a 2xx and also for a 404 (ErrNotFound), and a server may answer 404 for a Sprite that still
+// runs, so a nil is not taken as proof: the kit's Sprites are listed (listKit: the org's listing,
+// kept by NamePrefix in any case) and the name is matched ignoring case, the server may list it in
+// another case, the prefix included. A Sprite still listed, or a list that fails (its page cap and
+// org guard too), is an error; only a listing without the name is nil. A listing that lags a real
+// delete is allowed for by deleteWithRetry's retries and by nothing else. A name outside NamePrefix
+// (exact case) cannot be found by that list, so its nil is an error too and no list is sent.
+//
+// When the client refuses the name as invalid (the server may still have accepted it, which is what
+// probe 13 looks for) it sends a raw DELETE that escapes the name once. A 2xx means the Sprite is
+// gone. A 404 is confirmed by the same listing: a server whose delete route rejects an odd name it
+// accepted at create can answer 404 for a Sprite that still runs. A name outside NamePrefix cannot be
+// found by that list, so its raw 404 is an error. A name with any byte outside ASCII is never
+// confirmed (the server may list it in another Unicode form, which no case-fold matches), so its raw
+// 404 is an error and no list is sent.
 func deleteAny(ctx context.Context, api API, name string) error {
 	err := api.DeleteSprite(ctx, name)
+	if err == nil {
+		what := fmt.Sprintf("delete of %q answered 2xx or 404", name)
+		if !strings.HasPrefix(name, NamePrefix) {
+			return fmt.Errorf("%s and that cannot be confirmed: the name is outside the kit prefix", what)
+		}
+		return confirmUnlisted(ctx, api, name, what)
+	}
 	var inel *provider.ErrIneligible
-	if err == nil || !errors.As(err, &inel) {
+	if !errors.As(err, &inel) {
 		return err
 	}
 	code, _ := api.RawDeleteSprite(ctx, name)
@@ -422,13 +435,19 @@ func deleteAny(ctx context.Context, api API, name string) error {
 			return fmt.Errorf("raw delete of %q answered 404 and that cannot be confirmed: non-ASCII name", name)
 		}
 	}
-	listed, lerr := listKit(ctx, api)
-	if lerr != nil {
-		return fmt.Errorf("raw delete of %q answered 404 and that could not be confirmed: %w", name, lerr)
+	return confirmUnlisted(ctx, api, name, fmt.Sprintf("raw delete of %q answered 404", name))
+}
+
+// confirmUnlisted is nil only when the kit listing does not name the Sprite (ignoring case). what
+// says what the delete answered, for the error.
+func confirmUnlisted(ctx context.Context, api API, name, what string) error {
+	listed, err := listKit(ctx, api)
+	if err != nil {
+		return fmt.Errorf("%s and that could not be confirmed: %w", what, err)
 	}
 	for _, s := range listed {
 		if strings.EqualFold(s.Name, name) {
-			return fmt.Errorf("raw delete of %q answered 404 but the Sprite is still listed", name)
+			return fmt.Errorf("%s but the Sprite is still listed", what)
 		}
 	}
 	return nil
