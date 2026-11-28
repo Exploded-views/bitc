@@ -395,10 +395,12 @@ func (r *Runner) resetRefusals() {
 // server may still have accepted it, which is what probe 13 looks for) it sends a raw DELETE
 // that escapes the name once. A 2xx means the Sprite is gone. A 404 is confirmed by listing
 // the kit's Sprites (the server's prefix filter only ever sees the plain NamePrefix, never the odd
-// name) and matching the name exactly, because a server whose delete route rejects an odd name it
-// accepted at create can answer 404 for a Sprite that still runs: a Sprite still listed, or a list
-// that fails, is an error. A name outside NamePrefix cannot be found by that list, so its 404 is an
-// error too.
+// name) and matching the name ignoring case, because a server whose delete route rejects an odd name
+// it accepted at create can answer 404 for a Sprite that still runs, and may list it in another case:
+// a Sprite still listed, or a list that fails, is an error. A name outside NamePrefix cannot be found
+// by that list, so its 404 is an error too. A name with any byte outside ASCII is never confirmed
+// (the server may list it in another Unicode form, which no case-fold matches), so its 404 is an
+// error and no list is sent.
 func deleteAny(ctx context.Context, api API, name string) error {
 	err := api.DeleteSprite(ctx, name)
 	var inel *provider.ErrIneligible
@@ -415,12 +417,17 @@ func deleteAny(ctx context.Context, api API, name string) error {
 	if !strings.HasPrefix(name, NamePrefix) {
 		return fmt.Errorf("raw delete of %q answered 404 and that cannot be confirmed: the name is outside the kit prefix", name)
 	}
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 0x80 {
+			return fmt.Errorf("raw delete of %q answered 404 and that cannot be confirmed: non-ASCII name", name)
+		}
+	}
 	listed, lerr := api.ListSprites(ctx, NamePrefix)
 	if lerr != nil {
 		return fmt.Errorf("raw delete of %q answered 404 and that could not be confirmed: %w", name, lerr)
 	}
 	for _, s := range listed {
-		if s.Name == name {
+		if strings.EqualFold(s.Name, name) {
 			return fmt.Errorf("raw delete of %q answered 404 but the Sprite is still listed", name)
 		}
 	}
