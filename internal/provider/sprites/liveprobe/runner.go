@@ -397,7 +397,8 @@ func (r *Runner) resetRefusals() {
 // kept by NamePrefix in any case) and the name is matched ignoring case, the server may list it in
 // another case, the prefix included. A Sprite still listed, or a list that fails (its page cap and
 // org guard too), is an error; only a listing without the name is nil. A listing that lags a real
-// delete is allowed for by deleteWithRetry's retries and by nothing else.
+// delete is allowed for by deleteWithRetry's retries and by nothing else. A name outside NamePrefix
+// (exact case) cannot be found by that list, so its nil is an error too and no list is sent.
 //
 // When the client refuses the name as invalid (the server may still have accepted it, which is what
 // probe 13 looks for) it sends a raw DELETE that escapes the name once. A 2xx means the Sprite is
@@ -409,7 +410,11 @@ func (r *Runner) resetRefusals() {
 func deleteAny(ctx context.Context, api API, name string) error {
 	err := api.DeleteSprite(ctx, name)
 	if err == nil {
-		return confirmUnlisted(ctx, api, name, fmt.Sprintf("delete of %q answered success", name))
+		what := fmt.Sprintf("delete of %q answered 2xx or 404", name)
+		if !strings.HasPrefix(name, NamePrefix) {
+			return fmt.Errorf("%s and that cannot be confirmed: the name is outside the kit prefix", what)
+		}
+		return confirmUnlisted(ctx, api, name, what)
 	}
 	var inel *provider.ErrIneligible
 	if !errors.As(err, &inel) {

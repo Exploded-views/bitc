@@ -87,6 +87,18 @@ func TestDeleteConfirmedByTheListing(t *testing.T) {
 		}
 	})
 
+	// a valid name outside the kit prefix cannot be found by the kit listing, so a typed delete of it
+	// is never confirmed: an error, not a vacuous nil
+	t.Run("a valid name outside the kit prefix is an error", func(t *testing.T) {
+		r := newRig(t, nil)
+		const outside = "bitc-other-1"
+		r.f.AddSprite(outside, r.f.Org(), r.clock.Now())
+		err := deleteAny(ctx, r.c, outside)
+		if err == nil || !strings.Contains(err.Error(), "outside the kit prefix") {
+			t.Fatalf("deleteAny(%q) = %v, want an error saying the name is outside the kit prefix", outside, err)
+		}
+	})
+
 	// row 5: still listed after the three tries: an error, a loud line, an open record, 3 DELETEs
 	t.Run("still listed after three tries", func(t *testing.T) {
 		r := newRig(t, nil)
