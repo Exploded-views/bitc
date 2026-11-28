@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The Sprites probe kit no longer takes a delete that answers 404 as proof a Sprite is gone: it checks the listing after every delete, so a Sprite still running keeps counting toward the spend cap and the one-Sprite rule, and a Sprite that cannot be confirmed gone is a loud failure.
 - The Sprites probe kit now reports a kit Sprite the listing shows with its whole name in another case as a leftover and never deletes it (the pre-run sweep stops the run), instead of missing it in its 404 check and its sweeps; its lists now read the whole org, so a Sprite of another organization anywhere in the listing makes them fail.
 - The Sprites probe kit no longer takes a 404 on deleting an odd-named Sprite as proof it is gone when the listing shows the part after the kit prefix in another case, and never confirms such a 404 for a name outside ASCII.
 - The Sprites probe kit's DeleteSprite needs a Sprite the run knows, a failed create of a re-used name keeps the earlier record, and ApplyBuildPolicies refuses a LimitMB outside 1..16384.
