@@ -77,95 +77,171 @@ func init() {
 
 // run never returns.
 func run(args []string) {
+	syscall.Exit(decide(args, &realDeps))
+}
+
+// deps is what the gate asks of the system. realDeps, set once at package initialisation from
+// plain functions, is what the gate process uses, so the seams add no closure, map, interface or
+// allocation beyond what the gate already made before (the QUIT goroutine's closure, the errno
+// that errors.As moves to the heap, and the test-only withoutHold slice). A test passes
+// fakes to decide and so counts the gate's logic in-process. No seam takes a pointer or a slice of
+// the gate's own buffers (a call through a func value would move them to the heap): fstatMode
+// returns the mode, read returns the byte, write takes the bytes as an array and a length.
+type deps struct {
+	fstatMode   func(fd int) (mode uint32, err error)
+	closeOnExec func(fd int)
+	setNonblock func(fd int, nonblocking bool) error
+	armQuit     func() // starts catching QUIT: exit 131
+	read        func(fd int) (n int, b byte, err error)
+	write       func(fd int, b [4]byte, n int) bool
+	open        func(path string, mode int, perm uint32) (fd int, err error)
+	close       func(fd int) error
+	getenv      func(key string) string
+	environ     func() []string
+	testing     func() bool
+	exec        func(path string, argv, env []string) error // returns only if the exec failed
+}
+
+var realDeps = deps{
+	fstatMode:   fstatMode,
+	closeOnExec: unix.CloseOnExec,
+	setNonblock: unix.SetNonblock,
+	armQuit:     armQuit,
+	read:        readByte,
+	write:       writeFd,
+	open:        unix.Open,
+	close:       unix.Close,
+	getenv:      os.Getenv,
+	environ:     os.Environ,
+	testing:     testing.Testing,
+	exec:        realExec,
+}
+
+func fstatMode(fd int) (uint32, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, err
+	}
+	return uint32(st.Mode), nil //nolint:unconvert // Stat_t.Mode is uint16 on darwin, uint32 on linux
+}
+
+func readByte(fd int) (int, byte, error) {
+	var b [1]byte
+	n, err := unix.Read(fd, b[:])
+	return n, b[0], err
+}
+
+func writeFd(fd int, b [4]byte, n int) bool { return writeAll(fd, b[:n]) }
+
+func realExec(path string, argv, env []string) error {
+	return syscall.Exec(path, argv, env) //nolint:gosec // G702: the gate execs the command the user asked bitc to run, resolved by the parent's exec.LookPath
+}
+
+// armQuit makes the gate catch QUIT and exit 131.
+func armQuit() {
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT)
+	exit.Go(func() { quitWait(quit, syscall.Exit) })
+}
+
+// quitWait waits for a QUIT and then ends the gate with exitQuit through exitFn.
+func quitWait(quit <-chan os.Signal, exitFn func(code int)) {
+	<-quit
+	exitFn(exitQuit)
+}
+
+// decide runs the gate and returns the exit code of a gate that ends. It returns only when the
+// gate ends without a successful exec: d.exec returning means the exec failed.
+func decide(args []string, d *deps) int {
 	if len(args) < 4 {
-		syscall.Exit(exitNotReleased)
+		return exitNotReleased
 	}
 	gatefd, err1 := strconv.Atoi(args[0])
 	statusfd, err2 := strconv.Atoi(args[1])
 	path, argv := args[2], args[3:]
 	if err1 != nil || err2 != nil || gatefd < 3 || statusfd < 3 || gatefd == statusfd {
-		syscall.Exit(exitNotReleased)
+		return exitNotReleased
 	}
-	var st unix.Stat_t
-	if unix.Fstat(gatefd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
-		syscall.Exit(exitNotReleased)
+	mode, err := d.fstatMode(gatefd)
+	if err != nil || mode&unix.S_IFMT != unix.S_IFIFO {
+		return exitNotReleased
 	}
-	unix.CloseOnExec(gatefd)
-	unix.CloseOnExec(statusfd)
-	_ = unix.SetNonblock(gatefd, false) // the read end must block until the release
+	d.closeOnExec(gatefd)
+	d.closeOnExec(statusfd)
+	_ = d.setNonblock(gatefd, false) // the read end must block until the release
 
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGQUIT)
-	exit.Go(func() {
-		<-quit
-		syscall.Exit(exitQuit)
-	})
+	d.armQuit()
 
 	var hold, holdAt string
-	if testing.Testing() {
-		hold, holdAt = os.Getenv(HoldEnv), os.Getenv(HoldAtEnv)
+	if d.testing() {
+		hold, holdAt = d.getenv(HoldEnv), d.getenv(HoldAtEnv)
 	}
-	holdStage(hold, holdAt, HoldHello)
-	if !writeAll(statusfd, []byte{Hello}) {
-		syscall.Exit(exitNotReleased)
+	if !holdStage(d, hold, holdAt, HoldHello) {
+		return exitNotReleased
 	}
-	var b [1]byte
+	var hello [4]byte
+	hello[0] = Hello
+	if !d.write(statusfd, hello, 1) {
+		return exitNotReleased
+	}
 	for {
-		n, err := unix.Read(gatefd, b[:])
+		n, _, err := d.read(gatefd)
 		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
 		if n != 1 || err != nil {
-			syscall.Exit(exitNotReleased)
+			return exitNotReleased
 		}
 		break
 	}
 
-	env := os.Environ()
-	if testing.Testing() {
+	env := d.environ()
+	if d.testing() {
 		env = withoutHold(env)
 	}
-	holdStage(hold, holdAt, HoldExec)
-	err := syscall.Exec(path, argv, env) //nolint:gosec // G702: the gate execs the command the user asked bitc to run, resolved by the parent's exec.LookPath
+	if !holdStage(d, hold, holdAt, HoldExec) {
+		return exitNotReleased
+	}
+	err = d.exec(path, argv, env)
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {
 		errno = syscall.EINVAL
 	}
 	var e [4]byte
 	binary.LittleEndian.PutUint32(e[:], uint32(errno))
-	writeAll(statusfd, e[:])
-	syscall.Exit(exitExecFailed)
+	d.write(statusfd, e, 4)
+	return exitExecFailed
 }
 
 // holdStage blocks reading one byte from the FIFO hold when at names stage; a hold that cannot be
-// read ends the gate as not released.
-func holdStage(hold, at, stage string) {
+// read ends the gate as not released, and holdStage then returns false.
+func holdStage(d *deps, hold, at, stage string) bool {
 	if hold == "" || at != stage {
-		return
+		return true
 	}
 	var fd int
 	var err error
 	for { // blocks until a writer has the FIFO open
-		fd, err = unix.Open(hold, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		fd, err = d.open(hold, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if !errors.Is(err, syscall.EINTR) {
 			break
 		}
 	}
 	if err != nil {
-		syscall.Exit(exitNotReleased)
+		return false
 	}
-	var b [1]byte
 	for {
-		n, err := unix.Read(fd, b[:])
+		n, _, err := d.read(fd)
 		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
 		if n != 1 || err != nil {
-			syscall.Exit(exitNotReleased)
+			return false
 		}
 		break
 	}
-	_ = unix.Close(fd)
+	_ = d.close(fd)
+	return true
 }
 
 func withoutHold(env []string) []string {
