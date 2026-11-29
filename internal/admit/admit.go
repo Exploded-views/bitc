@@ -204,8 +204,18 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		return false, reason, a.me.write()
 	}
 
+	// A normal ticket that has waited priority.aging queues as a high ticket does: by arrival.
+	aging := a.r.Eff.Scale(a.r.Eff.Priority.Aging)
+	class := func(t Ticket) int {
+		if t.Class == 1 && aging > 0 && now.UnixNano()-t.WaitStarted >= int64(aging) {
+			return 0
+		}
+		return t.Class
+	}
+	myClass := class(a.me.t)
+
 	// priority: a normal ticket waits while the pool has a live high ticket (per pool)
-	if a.me.t.Class == 1 && !a.samePool {
+	if myClass == 1 && !a.samePool {
 		for _, t := range tickets {
 			if t.Name != a.me.name && t.T.Class == 0 {
 				return fail("priority lane", nil)
@@ -237,7 +247,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		case t.T.Nested:
 		case t.T.State == "running":
 			running++
-		case t.Name < a.me.name:
+		case ticketBefore(class(t.T), t, myClass, a.me):
 			pos++
 		}
 	}
@@ -355,6 +365,18 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		}
 	}
 	return a.admitted(now)
+}
+
+// ticketBefore reports whether t, of effective class tc, queues ahead of me, of effective class
+// mc: the order is (effective class, WaitStarted, name).
+func ticketBefore(tc int, t TicketFile, mc int, me *own) bool {
+	switch {
+	case tc != mc:
+		return tc < mc
+	case t.T.WaitStarted != me.t.WaitStarted:
+		return t.T.WaitStarted < me.t.WaitStarted
+	}
+	return t.Name < me.name
 }
 
 func (a *admission) admitted(now time.Time) (bool, string, error) {

@@ -246,7 +246,7 @@ only (repo: 78). **narrowable**: others may only narrow it (widening: 78 in a fi
 | --- | --- | --- | --- |
 | `[host]` except `state_dir`, `poll` | host | — | — |
 | `host.state_dir` / `host.poll` | host | `BITC_DIR`, `--state-dir` / `BITC_POLL` (≥ 100ms) | replaces |
-| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` | host | — | — |
+| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` (including `aging`) | host | — | — |
 | `pools.<p>.groups_max.<g>` | host | `--units <g>=<k>` may not ask for more; `<g>` must be in the pool's `groups`, the value `1..groups.<g>.units` (else 78 naming the key) | — |
 | `[defaults] wait`, `pools.<p>.wait` | host, narrow=min | repo `wait`, `--wait` | minimum |
 | `pools.<p>.timeout` (a duration above 0; unset: no limit) | host, narrow=min | `--timeout` (a local run only) | minimum, unset counting as infinite |
@@ -294,7 +294,7 @@ and a test fails when a tag, the reference and this table disagree.
 | `defaults.slots` / `defaults.wait` (pools inherit both) | `1` / `10m` | host / narrowable |
 | `pools.<p>.memory`, `groups` / `providers` | none / `["local"]` | host / narrowable |
 | `pools.<p>.on_signal`, `refuse`, hooks; hook `timeout`, `refuse_exit` | `terminate`, none, none; `60s`, `[64]` | project |
-| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` | `9m` (fits a 10-minute tool cap) / `[]` | host |
+| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` / `priority.aging` | `9m` (fits a 10-minute tool cap) / `[]` / `5m` (`0s`: off) | host |
 | `remote_limits.worktrees`, `forward_env_allow`, `forward_env_force` / `on_failure` | `[]` (nothing goes remote) / `next` (`stop`: fail) | host |
 | `pools.<p>.remote_limits.size.<type>` / `.timeout` | unset = ineligible for that provider / `90m` | host / narrowable |
 | `providers.<t>.name_prefix`, `daily_usd`, `max_live`, `launch_wait`, `start_timeout` | `bitc`, required, `2`, `5m`, `20m` | host (core, 8.5) |
@@ -423,8 +423,11 @@ group, not a pool`.
    `running` ticket SIGKILL `-pgid` if its leader still matches `leader_start`, else every process
    of that pgid started since the hold; unlink; print `bitc: reaped orphaned <pool> job <job>
    (supervisor died)`); **priority** (a normal ticket waits while the pool has a live high ticket,
-   waiting or running; per pool, never per group); **queue** (eligible iff its `(class,
-   timestamp)` position < free slots); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
+   waiting or running, or a legacy high marker; per pool, never per group; a normal ticket that
+   has waited `priority.aging` (default `5m`, `0s` off, scaled by `[test] time_scale`) is aged and
+   skips this step); **queue** (eligible iff its `(effective class, wait start, name)` position <
+   free slots; a high ticket and an aged normal ticket are both effective class 0, so they queue by
+   when each began to wait); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
    (`g` is busy if an older live ticket of any consumer pool lists it in `group_wait`, else take
    `units` free `groups/<g>/unit.<j>.lock`, j = 1..k; all or none, setting `group_wait` on failure,
    cleared on admission or another failure cause); **compat locks** (12); **memory** (pools with

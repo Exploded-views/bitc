@@ -128,8 +128,10 @@ func applyHost(p *problems, e *Effective, host layer, env map[string]string, cle
 		}
 		e.Groups[canon] = Group{Name: canon, Units: atLeast1(p, f, "groups."+g+".units", gs.Units, 1)}
 	}
+	e.Priority.Aging = 5 * time.Minute
 	if s.Priority != nil {
-		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd}
+		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd,
+			Aging: dur(p, f, "priority.aging", s.Priority.Aging, 5*time.Minute)}
 		for _, g := range s.Priority.HighCwd {
 			if err := ValidGlob(g); err != nil {
 				p.addf("%s: priority.high_cwd %q: %v", f, g, err)
