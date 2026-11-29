@@ -31,7 +31,9 @@ four-pool recipe built on this.
 A caller that cannot start takes a **ticket**, a file in the pool's queue that it keeps locked for
 as long as it waits. Callers in the same priority class are admitted in first-in-first-out order.
 A work tree whose path matches `priority.high_cwd` or `priority.high_cwd_contains` (host file)
-jumps to the high lane. When a caller is admitted it holds the slot (a **hold**) until its
+jumps to the high lane. A normal caller does not wait behind the high lane forever: once its
+ticket is older than `priority.aging` (default `5m`, `0s` turns it off) it queues with the high
+tickets, ordered by when each began to wait. When a caller is admitted it holds the slot (a **hold**) until its
 command ends. There is no daemon: the kernel's `flock(2)` locks do the work, so a caller that is
 killed releases everything it held, and the next caller reaps what it left.
 
