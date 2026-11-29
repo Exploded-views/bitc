@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Exploded-views/bitc/internal/proc"
 )
 
 // isGate reports whether the process at pid is still the exec gate (this test binary), not the
@@ -21,6 +23,18 @@ func isGate(pid int) bool {
 	}
 	exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
 	return err == nil && exe == self
+}
+
+// isExiting reports whether the process at pid is on its way out without being the gate: its
+// executable link is gone (ENOENT: it has dropped its memory map) while it is not yet a zombie. A
+// process whose exe is readable, or one that is gone, is not exiting.
+func isExiting(pid int) bool {
+	_, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	if !errors.Is(err, unix.ENOENT) {
+		return false
+	}
+	st, err := proc.ReadStat(pid)
+	return err == nil && st.State != 'Z'
 }
 
 // dieWithTest makes a helper process that a test starts from this test binary die with the test

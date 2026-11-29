@@ -67,15 +67,41 @@ func groupSurvivors(pgid int, start uint64) []int {
 // darwin), never slept on.
 func stragglers(t *testing.T, pgid int, start uint64) []int {
 	t.Helper()
+	return stragglersWith(t, realProcChecks, pgid, start)
+}
+
+// procChecks are the process checks stragglers makes, so that its decisions can be tested with
+// fakes.
+type procChecks struct {
+	survivors func(pgid int, start uint64) []int
+	isGate    func(pid int) bool
+	exiting   func(pid int) bool // not the gate, but already on its way out
+	readStat  func(pid int) (proc.Stat, error)
+	waitExit  func(pid int) error
+}
+
+var realProcChecks = procChecks{
+	survivors: groupSurvivors,
+	isGate:    isGate,
+	exiting:   isExiting,
+	readStat:  proc.ReadStat,
+	waitExit:  waitExit,
+}
+
+// stragglersWith is stragglers with its process checks given. A member that is the gate, or that is
+// exiting (its executable is already unreadable and it is not yet a zombie), is waited for and the
+// group is scanned again; any other live member is a survivor at once.
+func stragglersWith(t *testing.T, c procChecks, pgid int, start uint64) []int {
+	t.Helper()
 	for {
 		var gates, others []int
-		for _, p := range groupSurvivors(pgid, start) {
-			if isGate(p) {
+		for _, p := range c.survivors(pgid, start) {
+			if c.isGate(p) || c.exiting(p) {
 				gates = append(gates, p)
 				continue
 			}
 			// Not the gate: a process that exited since the scan reads as not the gate too.
-			if st, err := proc.ReadStat(p); err == nil && st.Pgrp == pgid && st.State != 'Z' {
+			if st, err := c.readStat(p); err == nil && st.Pgrp == pgid && st.State != 'Z' {
 				others = append(others, p)
 			}
 		}
@@ -83,7 +109,7 @@ func stragglers(t *testing.T, pgid int, start uint64) []int {
 			return others
 		}
 		for _, g := range gates {
-			if err := waitExit(g); err != nil {
+			if err := c.waitExit(g); err != nil {
 				t.Fatalf("waiting for the gate %d to exit: %v", g, err)
 			}
 		}
