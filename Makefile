@@ -76,6 +76,8 @@ conformance-race-shard:
 lint: darwin-vet
 	$(GO) vet ./...
 	golangci-lint run
+	sh scripts/gofmt-check.sh .
+	sh scripts/gofmt-check_test.sh
 	sh scripts/scrub_test.sh
 	sh scripts/retry_test.sh
 	sh scripts/coverage-merge_test.sh
