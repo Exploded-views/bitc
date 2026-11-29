@@ -5,7 +5,7 @@ staging dirs) and, when remote providers are configured, tears down this install
 are past their expiry and deletes its job refs older than 3h. A job that dies hard (the host loses
 power, bitc is SIGKILLed) leaves its resource behind until a sweep removes it, so run the sweep on
 a timer. A systemd **user** timer that runs `bitc sweep` every 15 minutes needs these two unit
-files.
+files. To also sample `bitc status --json` on a timer, see [status-timer.md](status-timer.md).
 
 Remote providers are off by default in this release: with a `[providers.<type>]` table but no
 `experimental_remote = true` under `[host]`, every command, `bitc sweep` included, exits 78 (spec

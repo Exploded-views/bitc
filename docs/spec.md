@@ -1564,7 +1564,7 @@ Each is a `changed` row in `behaviours.toml`; they are listed in 15.
   to local or retries; signals stay absorbed through all cleanup and cut the create-retry wait short.
 - Sweep tears down only resources with this install's owner tag; others need `--foreign` (legacy
   deleted any pool pod past timeout + 15 min, account-wide).
-- The host sampler is dropped (`status --json` from a timer replaces it).
+- The host sampler is dropped (`status --json` from a timer replaces it; see [status-timer.md](status-timer.md)).
 - State lives in `~/.local/state/bitc` (`$XDG_STATE_HOME/bitc`), never in a cache dir (legacy kept it
   under the cache dir, which cache cleaners may wipe).
 - Internal errors (bitc's own bugs) exit 69 with `bitc: internal error: <msg>` (legacy:
