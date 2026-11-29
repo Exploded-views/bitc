@@ -66,7 +66,7 @@ func tailWithPID(t *testing.T, pidContent string) []Frame {
 }
 
 func TestTailPartlyWrittenPIDIsNotYetRecorded(t *testing.T) {
-	for name, content := range map[string]string{"empty": "", "unparsable": "x\n"} {
+	for name, content := range map[string]string{"empty": "", "unparsable": "x\n", "two fields, bad pid": "x y\n"} {
 		t.Run(name, func(t *testing.T) {
 			frames := tailWithPID(t, content)
 			if len(frames) == 0 {

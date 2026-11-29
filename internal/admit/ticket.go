@@ -60,7 +60,7 @@ type own struct {
 }
 
 // newTicket creates tickets/<class>-<unix_ns>-<rand8>.json by temp file + flock + rename.
-func newTicket(l state.Layout, pool string, t Ticket) (*own, error) {
+func newTicket(l state.Layout, pool string, t Ticket, now time.Time) (*own, error) {
 	dir := l.Tickets(pool)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -78,7 +78,6 @@ func newTicket(l state.Layout, pool string, t Ticket) (*own, error) {
 		}
 		return nil, fmt.Errorf("cannot lock new ticket %s: %w", tmp, err)
 	}
-	now := time.Now()
 	t.WaitStarted = now.UnixNano()
 	o := &own{f: f, pool: pool, t: t,
 		name: fmt.Sprintf("%d-%019d-%s.json", t.Class, now.UnixNano(), randHex(4))}
@@ -111,8 +110,9 @@ func (o *own) drop() {
 	o.f.Close()
 }
 
-// ReadTickets returns the live tickets of pool in (class, time) order, pruning dead ones is
-// not done here (callers hold admit.lock and call prune first).
+// ReadTickets returns the tickets of pool in ticket-name order (the class digit, then the
+// wait-start time); admission orders them by effective class (see attempt and ticketBefore in
+// admit.go). Pruning dead ones is not done here (callers hold admit.lock and call prune first).
 func ReadTickets(l state.Layout, pool string) []TicketFile {
 	ents, _ := os.ReadDir(l.Tickets(pool))
 	var out []TicketFile

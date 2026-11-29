@@ -62,9 +62,9 @@ func groupSurvivors(pgid int, start uint64) []int {
 }
 
 // stragglers lists the live processes of group pgid (started at or after start) that are not the
-// exec gate, once every gate left in the group has exited. A gate has no business outliving its
-// supervisor, but it may still be on its way out: it is waited for (a pidfd on Linux, a kqueue on
-// darwin), never slept on.
+// exec gate, once every gate left in the group, or member already exiting, has exited. A gate has
+// no business outliving its supervisor, but it may still be on its way out: a gate, or a member
+// already exiting, is waited for (a pidfd on Linux, a kqueue on darwin), never slept on.
 func stragglers(t *testing.T, pgid int, start uint64) []int {
 	t.Helper()
 	return stragglersWith(t, realProcChecks, pgid, start)
@@ -110,7 +110,7 @@ func stragglersWith(t *testing.T, c procChecks, pgid int, start uint64) []int {
 		}
 		for _, g := range gates {
 			if err := c.waitExit(g); err != nil {
-				t.Fatalf("waiting for the gate %d to exit: %v", g, err)
+				t.Fatalf("waiting for the gate or exiting member %d to exit: %v", g, err)
 			}
 		}
 	}

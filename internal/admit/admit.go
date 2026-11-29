@@ -94,7 +94,7 @@ func Acquire(ctx context.Context, r Request) (*Hold, error) {
 		}
 	}
 	me, err := newTicket(r.Layout, r.Pool.Name, Ticket{Pid: os.Getpid(), Start: self.Start, Argv: r.Argv,
-		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token})
+		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token}, now())
 	if err != nil {
 		return nil, exit.Unavailablef("cannot create a ticket: %v", err)
 	}
