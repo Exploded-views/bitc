@@ -33,7 +33,7 @@ func agingPool(t *testing.T, aging time.Duration) (state.Layout, *config.Effecti
 func liveTicket(t *testing.T, l state.Layout, class int, waitStarted time.Time, stamp int64) *own {
 	t.Helper()
 	o, err := newTicket(l, "lint", Ticket{Pid: os.Getpid(), Argv: []string{"x"}, Job: "j", Class: class,
-		State: "waiting", Token: randHex(16)})
+		State: "waiting", Token: randHex(16)}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
