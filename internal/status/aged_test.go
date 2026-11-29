@@ -126,6 +126,19 @@ func TestStatusAgingOffMarksNoneAndKeepsHighFirst(t *testing.T) { // A3
 	}
 }
 
+func TestStatusAgesANormalWaiterAtExactlyThePriorityAging(t *testing.T) { // A5
+	ws, _ := agedReport(t, 5*time.Minute, func(l state.Layout) {
+		liveWaiter(t, l, "high", 0, time.Minute, 200)
+		liveWaiter(t, l, "exact", 1, 5*time.Minute, 100)
+	})
+	if waiterJobs(ws) != "exact,high" {
+		t.Fatalf("order = %s, want exact,high", waiterJobs(ws))
+	}
+	if ws[0]["class"] != "normal" || ws[0]["aged"] != true {
+		t.Errorf("the waiter at exactly the aging = %v, want class normal and aged true", ws[0])
+	}
+}
+
 func TestStatusListsTwoAgedWaitersByWaitStartNotName(t *testing.T) { // A4
 	ws, _ := agedReport(t, 5*time.Minute, func(l state.Layout) {
 		liveWaiter(t, l, "older", 1, 20*time.Minute, 900) // the later-sorting name
