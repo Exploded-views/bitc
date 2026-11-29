@@ -2,6 +2,16 @@
 # status-sample_test.sh: self-check of examples/status-sample.sh with a fake bitc on PATH.
 # No real bitc, no real state, no clock: XDG_STATE_HOME and SAMPLE_DATE are set per case.
 set -eu
+# run the whole case list once per shell (bash wraps big arithmetic, so it pins that case); each
+# run makes its own temp state
+if [ -z "${STS_SHELL:-}" ]; then
+  for s in bash sh; do
+    command -v "$s" >/dev/null 2>&1 || { echo "FAIL: $s is not on PATH"; exit 1; }
+    STS_SHELL=$s sh "$0" || exit 1
+  done
+  exit 0
+fi
+shell=$STS_SHELL
 sc=$(cd "$(dirname "$0")/.." && pwd)/examples/status-sample.sh
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
@@ -28,9 +38,9 @@ d=$t/state/bitc/samples
 printf '%s\n' '{"a":1,"b":[2,3]}' >"$t/want"
 
 # run DATE: one sample for DATE with the default keep; rc in $rc
-run() { rc=0; SAMPLE_DATE=$1 sh "$sc" >"$t/out" 2>&1 || rc=$?; }
+run() { rc=0; SAMPLE_DATE=$1 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?; }
 # runk DATE KEEP: the same with SAMPLE_KEEP set (possibly empty)
-runk() { rc=0; SAMPLE_DATE=$1 SAMPLE_KEEP=$2 sh "$sc" >"$t/out" 2>&1 || rc=$?; }
+runk() { rc=0; SAMPLE_DATE=$1 SAMPLE_KEEP=$2 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?; }
 count() { n=0; for f in "$d"/*; do [ -e "$f" ] || [ -L "$f" ] && n=$((n + 1)); done; echo "$n"; }
 
 # S1: one run appends exactly one compact line, newline-terminated
@@ -70,17 +80,17 @@ n=0; for f in "$d"/status-2001-*.jsonl; do n=$((n + 1)); done
 [ "$(cat "$d/notes.txt")" = keep ] && [ "$(cat "$d/status-latest.jsonl")" = keep ] || fail "S4: a foreign file was deleted or changed"
 
 # S6: a failing bitc exits non-zero and creates no file for the day
-rc=0; FAKE_FAIL=1 SAMPLE_DATE=2001-02-01 sh "$sc" >"$t/out" 2>&1 || rc=$?
+rc=0; FAKE_FAIL=1 SAMPLE_DATE=2001-02-01 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] || fail "S6: exit $rc, want 1"
 [ ! -e "$d/status-2001-02-01.jsonl" ] || fail "S6: the failing run created the day's file"
 # and an existing day's file is not changed
 cp "$d/status-2001-01-16.jsonl" "$t/before"
-rc=0; FAKE_FAIL=1 SAMPLE_DATE=2001-01-16 sh "$sc" >"$t/out" 2>&1 || rc=$?
+rc=0; FAKE_FAIL=1 SAMPLE_DATE=2001-01-16 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] || fail "S6: exit $rc on an existing day, want 1"
 cmp -s "$t/before" "$d/status-2001-01-16.jsonl" || fail "S6: the failing run changed the day's file"
 
 # S7: a bad SAMPLE_KEEP is a usage error and deletes nothing
-for bad in 0 -3 abc '' 010 08; do
+for bad in 0 -3 abc '' 010 08 99999999999999999999 10000; do
   runk 2001-03-01 "$bad"
   [ "$rc" = 2 ] || fail "S7: SAMPLE_KEEP='$bad' exit $rc, want 2"
   [ "$(wc -l <"$t/out" | tr -d ' ')" -le 1 ] || fail "S7: SAMPLE_KEEP='$bad' message is not one line"
@@ -88,8 +98,13 @@ for bad in 0 -3 abc '' 010 08; do
   [ "$n" = 14 ] || fail "S7: SAMPLE_KEEP='$bad' left $n daily files, want 14"
   [ ! -e "$d/status-2001-03-01.jsonl" ] || fail "S7: SAMPLE_KEEP='$bad' still ran bitc"
 done
+# the top of the range, 9999, is accepted and deletes nothing
+runk 2001-03-01 9999
+[ "$rc" = 0 ] || { cat "$t/out"; fail "S7: SAMPLE_KEEP=9999 exit $rc, want 0"; }
+n=0; for f in "$d"/status-2001-*.jsonl; do n=$((n + 1)); done
+[ "$n" = 15 ] || fail "S7: SAMPLE_KEEP=9999 left $n daily files, want 15"
 # a bad SAMPLE_DATE is a usage error too
-rc=0; SAMPLE_DATE=2001-1-1 sh "$sc" >"$t/out" 2>&1 || rc=$?
+rc=0; SAMPLE_DATE=2001-1-1 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?
 [ "$rc" = 2 ] || fail "bad SAMPLE_DATE: exit $rc, want 2"
 
 # S8: a symlink named like an old sample is never followed, deleted or counted
@@ -128,11 +143,11 @@ n=0; for f in "$t/linktarget"/* "$t/linktarget"/.[!.]*; do [ -e "$f" ] || [ -L "
 
 # S11: a bitc that exits 0 but prints nothing: exit 1, no file written
 rm -rf "$t/state"
-rc=0; FAKE_EMPTY=1 SAMPLE_DATE=2000-04-01 sh "$sc" >"$t/out" 2>&1 || rc=$?
+rc=0; FAKE_EMPTY=1 SAMPLE_DATE=2000-04-01 "$shell" "$sc" >"$t/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] || fail "S11: exit $rc, want 1"
 [ ! -e "$d/status-2000-04-01.jsonl" ] || fail "S11: an empty report created the day's file"
 
 # S12: no temp file is left behind by any case above
 n=0; for f in "$t/tmp"/status-sample.*; do [ -e "$f" ] && n=$((n + 1)); done
 [ "$n" = 0 ] || fail "S12: $n temp files left in TMPDIR"
-echo "status-sample_test: ok"
+echo "status-sample_test: ok ($shell)"

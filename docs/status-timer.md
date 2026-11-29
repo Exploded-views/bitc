@@ -52,7 +52,7 @@ already exist keep their mode).
 
 The script keeps the newest `SAMPLE_KEEP` daily files (default 14) and deletes older ones after each
 sample, so the samples take a bounded amount of disk. Set `SAMPLE_KEEP` in the service with
-`Environment=SAMPLE_KEEP=30`. It must be a positive integer. The script only ever deletes regular
+`Environment=SAMPLE_KEEP=30`. It must be 1 to 9999 with no leading zero. The script only ever deletes regular
 files named exactly `status-YYYY-MM-DD.jsonl` in that directory; anything else there, and any
 symlink, is left alone.
 

@@ -9,7 +9,7 @@
 # ever touched, and a symlink is never followed, counted or deleted.
 #
 # Environment:
-#   SAMPLE_KEEP  how many daily files to keep, a positive integer (default 14)
+#   SAMPLE_KEEP  how many daily files to keep, 1 to 9999, no leading zero (default 14)
 #   SAMPLE_DATE  the UTC date YYYY-MM-DD to file the sample under (default today; for tests)
 #   XDG_STATE_HOME, HOME  where the state directory is
 #
@@ -24,7 +24,7 @@ usage() { echo "status-sample: $*" >&2; exit 2; }
 
 keep=${SAMPLE_KEEP-14}
 case $keep in
-  '' | 0* | *[!0-9]*) usage "SAMPLE_KEEP must be a positive integer without a leading zero, got '$keep'" ;;
+  '' | 0* | *[!0-9]* | ?????*) usage "SAMPLE_KEEP must be 1 to 9999 with no leading zero, got '$keep'" ;;
 esac
 
 day=${SAMPLE_DATE:-$(date -u +%Y-%m-%d)}
