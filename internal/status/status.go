@@ -38,7 +38,8 @@ type Holder struct {
 
 type Waiter struct {
 	Job      string         `json:"job"`
-	Class    string         `json:"class"` // high | normal
+	Class    string         `json:"class"`          // high | normal
+	Aged     bool           `json:"aged,omitempty"` // a normal waiter that has waited priority.aging: it queues as a high one does
 	Pid      int            `json:"pid"`
 	Since    string         `json:"since"`
 	WaitedS  int64          `json:"waited_s"`        // whole seconds from Since to the report's time
@@ -129,7 +130,12 @@ func ageText(s int64) string { return config.FormatDuration(time.Duration(s) * t
 // (read-only, best effort). On a Linux without a readable /proc/locks nothing is locked either:
 // the slot or unit shows as unknown (lock.Inspect, #24).
 func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
-	now := time.Now().UTC().Truncate(time.Second) // the report's own time: every age is measured to it
+	// the report's own time: every age is measured to it
+	return snapshotAt(e, l, only, time.Now().UTC().Truncate(time.Second))
+}
+
+// snapshotAt is Snapshot at the report time now.
+func snapshotAt(e *config.Effective, l state.Layout, only []string, now time.Time) Report {
 	r := Report{Version: "1", Time: now.Format(time.RFC3339), Pools: []Pool{}, Groups: []Group{}}
 	names := only
 	if len(names) == 0 {
@@ -147,6 +153,8 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 			p.Slots = cfg.Slots
 			p.Wait = config.FormatDuration(cfg.Wait)
 		}
+		var waiting []admit.TicketFile
+		unknownWaiter := map[string]bool{}
 		for _, t := range admit.ReadTickets(l, n) {
 			st := lock.Inspect(l.Tickets(n) + "/" + t.Name)
 			if st == lock.StateFree {
@@ -157,13 +165,19 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 				p.Holders = append(p.Holders, Holder{Job: red.String(t.T.Job), Slot: t.T.Slot, Pid: t.T.Pid, Cwd: red.String(t.T.Cwd),
 					Argv: redactAll(red, t.T.Argv), Provider: "local", Nested: t.T.Nested, Since: iso(t.T.HoldStarted), Units: t.T.Units, Unknown: unknown})
 			} else {
-				class := "normal"
-				if t.T.Class == 0 {
-					class = "high"
-				}
-				p.Waiters = append(p.Waiters, Waiter{Job: red.String(t.T.Job), Class: class, Pid: t.T.Pid, Since: iso(t.T.WaitStarted), WaitedS: ageS(now, t.T.WaitStarted), Units: t.T.Units,
-					Blocking: red.String(strings.Join(t.T.GroupWait, ",")), Unknown: unknown})
+				waiting = append(waiting, t)
+				unknownWaiter[t.Name] = unknown
 			}
+		}
+		// waiters in the order admission takes them at the report's time
+		sort.SliceStable(waiting, func(i, j int) bool { return admit.QueueBefore(e, now, waiting[i], waiting[j]) })
+		for _, t := range waiting {
+			class := "normal"
+			if t.T.Class == 0 {
+				class = "high"
+			}
+			p.Waiters = append(p.Waiters, Waiter{Job: red.String(t.T.Job), Class: class, Aged: admit.Aged(e, now, t.T), Pid: t.T.Pid, Since: iso(t.T.WaitStarted), WaitedS: ageS(now, t.T.WaitStarted), Units: t.T.Units,
+				Blocking: red.String(strings.Join(t.T.GroupWait, ",")), Unknown: unknownWaiter[t.Name]})
 		}
 		for i, q := range p.Waiters {
 			if i == 0 || q.WaitedS > *p.OldestWaitS {
@@ -311,7 +325,11 @@ func (r Report) Text(w io.Writer) {
 			if q.Unknown {
 				unk = "  unknown"
 			}
-			fmt.Fprintf(w, "  waiting  %s  %s  pid %d%s  since %s (%s)%s\n", q.Job, q.Class, q.Pid, unitsText(q.Units), q.Since, ageText(q.WaitedS), unk)
+			class := q.Class
+			if q.Aged {
+				class += " (aged)"
+			}
+			fmt.Fprintf(w, "  waiting  %s  %s  pid %d%s  since %s (%s)%s\n", q.Job, class, q.Pid, unitsText(q.Units), q.Since, ageText(q.WaitedS), unk)
 		}
 		if p.LastStarved != "" {
 			fmt.Fprintf(w, "  last STARVED: %s\n", p.LastStarved)

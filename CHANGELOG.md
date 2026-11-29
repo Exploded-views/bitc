@@ -10,9 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - A host key `priority.aging` (default `5m`; `0s` turns aging off). A normal caller that has waited this long queues with the high tickets by arrival time instead of behind all of them ([#56](https://github.com/Exploded-views/bitc/issues/56)).
+- `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)`.
 
 ### Changed
 
+- `bitc status` lists a pool's waiters in the order admission will take them (effective class, then wait start), not in ticket-name order.
 - By default a normal caller no longer waits behind the high lane for more than 5m: once its ticket is that old it passes the priority lane and queues by arrival with the high tickets, and an aged caller also passes the legacy high marker of a `[compat]` pool. Set `priority.aging = "0s"` for the old behaviour ([#56](https://github.com/Exploded-views/bitc/issues/56)).
 
 ### Fixed
