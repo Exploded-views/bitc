@@ -144,7 +144,8 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   Waiters are listed in the order admission takes them at the report's `time`: effective class
   (a high waiter, or a normal one that has waited `priority.aging`, first), then wait start, then
   ticket name. Such an aged normal waiter keeps `"class": "normal"` and has `"aged": true` (present
-  only when true); the text shows its class as `normal (aged)`.
+  only when true); the text shows its class as `normal (aged)`. Nested waiting tickets are listed
+  in the same order, although admission's queue count skips them.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).

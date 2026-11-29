@@ -10,15 +10,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - A host key `priority.aging` (default `5m`; `0s` turns aging off). A normal caller that has waited this long queues with the high tickets by arrival time instead of behind all of them ([#56](https://github.com/Exploded-views/bitc/issues/56)).
-- `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)`.
+- `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)` ([#106](https://github.com/Exploded-views/bitc/pull/106)).
 
 ### Changed
 
-- `bitc status` lists a pool's waiters in the order admission will take them (effective class, then wait start), not in ticket-name order.
+- `bitc status` lists a pool's waiters in the order admission will take them (effective class, then wait start), not in ticket-name order ([#106](https://github.com/Exploded-views/bitc/pull/106)).
 - By default a normal caller no longer waits behind the high lane for more than 5m: once its ticket is that old it passes the priority lane and queues by arrival with the high tickets, and an aged caller also passes the legacy high marker of a `[compat]` pool. Set `priority.aging = "0s"` for the old behaviour ([#56](https://github.com/Exploded-views/bitc/issues/56)).
 
 ### Fixed
 
+- The status JSON schema (`docs/status.schema.json`) now marks a waiter's `waited_s` as optional, since reports made before it existed lack it.
 - A remote job could be reported lost before its command started when the host read the agent's identity file while it was being written; the file is now written atomically and a partly written one counts as not yet written.
 - The Sprites probe kit no longer takes a delete that answers 404 as proof a Sprite is gone: it checks the listing after every delete the client answers as done (a 2xx or a 404), so a Sprite still running keeps counting toward the spend cap and the one-Sprite rule, and a Sprite that cannot be confirmed gone is a loud failure.
 - The Sprites probe kit now reports a kit Sprite the listing shows with its whole name in another case as a leftover and never deletes it (the pre-run sweep stops the run), instead of missing it in its 404 check and its sweeps; its lists now read the whole org, so a Sprite of another organization anywhere in the listing makes them fail.
