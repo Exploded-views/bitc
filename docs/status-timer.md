@@ -47,7 +47,8 @@ wherever `bitc` and the script are installed.
 
 Samples are in `$XDG_STATE_HOME/bitc/samples/` (`~/.local/state/bitc/samples/` when
 `XDG_STATE_HOME` is unset), one file per UTC day named `status-YYYY-MM-DD.jsonl` with one JSON
-report per line. The directory is mode 0700 and the files 0600.
+report per line. The script creates the directory with mode 0700 and the files 0600 (ones that
+already exist keep their mode).
 
 The script keeps the newest `SAMPLE_KEEP` daily files (default 14) and deletes older ones after each
 sample, so the samples take a bounded amount of disk. Set `SAMPLE_KEEP` in the service with
@@ -56,7 +57,8 @@ files named exactly `status-YYYY-MM-DD.jsonl` in that directory; anything else t
 symlink, is left alone.
 
 It exits 1 when `bitc status --json` fails or prints nothing (and writes nothing), and 2 for a bad
-`SAMPLE_KEEP` or a day's file that is a symlink, so a broken run shows as a failed unit:
+`SAMPLE_KEEP` or `SAMPLE_DATE`, the day's path a symlink or not a regular file, or the samples path
+a symlink or not a directory, so a broken run shows as a failed unit:
 
 ```sh
 journalctl --user -u bitc-status-sample

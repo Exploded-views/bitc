@@ -12,6 +12,7 @@ cat >"$t/bin/bitc" <<'FAKE'
 #!/bin/sh
 [ "$1 $2" = "status --json" ] || exit 64
 [ -z "${FAKE_FAIL:-}" ] || exit 1
+[ -z "${FAKE_EMPTY:-}" ] || exit 0
 cat <<'JSON'
 {"a":1,
 "b":[2,3]}
@@ -20,7 +21,9 @@ FAKE
 chmod 755 "$t/bin/bitc"
 PATH=$t/bin:$PATH; export PATH
 XDG_STATE_HOME=$t/state; export XDG_STATE_HOME
-unset SAMPLE_KEEP SAMPLE_DATE FAKE_FAIL
+unset SAMPLE_KEEP SAMPLE_DATE FAKE_FAIL FAKE_EMPTY
+# the script's temp files go here, so a leftover can be seen at the end
+mkdir "$t/tmp"; TMPDIR=$t/tmp; export TMPDIR
 d=$t/state/bitc/samples
 printf '%s\n' '{"a":1,"b":[2,3]}' >"$t/want"
 
@@ -77,7 +80,7 @@ rc=0; FAKE_FAIL=1 SAMPLE_DATE=2001-01-16 sh "$sc" >"$t/out" 2>&1 || rc=$?
 cmp -s "$t/before" "$d/status-2001-01-16.jsonl" || fail "S6: the failing run changed the day's file"
 
 # S7: a bad SAMPLE_KEEP is a usage error and deletes nothing
-for bad in 0 -3 abc ''; do
+for bad in 0 -3 abc '' 010 08; do
   runk 2001-03-01 "$bad"
   [ "$rc" = 2 ] || fail "S7: SAMPLE_KEEP='$bad' exit $rc, want 2"
   [ "$(wc -l <"$t/out" | tr -d ' ')" -le 1 ] || fail "S7: SAMPLE_KEEP='$bad' message is not one line"
@@ -106,4 +109,30 @@ ln -s "$t/outside/target" "$d/status-2000-02-01.jsonl"
 run 2000-02-01
 [ "$rc" = 2 ] || fail "S8: symlink at today's path exit $rc, want 2"
 [ "$(cat "$t/outside/target")" = precious ] || fail "S8: a run wrote through the symlink"
+
+# S9: the samples path is a regular file: exit 2 with a message, file untouched
+rm -rf "$t/state"; mkdir -p "$t/state/bitc"
+printf 'plain\n' >"$t/state/bitc/samples"
+run 2000-03-01
+[ "$rc" = 2 ] || { cat "$t/out"; fail "S9: samples path a regular file exit $rc, want 2"; }
+[ -s "$t/out" ] || fail "S9: no message"
+[ "$(cat "$t/state/bitc/samples")" = plain ] || fail "S9: the file at the samples path changed"
+
+# S10: the samples directory is a symlink: exit 2, its target untouched
+rm -rf "$t/state" "$t/linktarget"; mkdir -p "$t/state/bitc" "$t/linktarget"
+ln -s "$t/linktarget" "$t/state/bitc/samples"
+run 2000-03-01
+[ "$rc" = 2 ] || fail "S10: symlinked samples dir exit $rc, want 2"
+n=0; for f in "$t/linktarget"/* "$t/linktarget"/.[!.]*; do [ -e "$f" ] || [ -L "$f" ] && n=$((n + 1)); done
+[ "$n" = 0 ] || fail "S10: the symlink target was written to"
+
+# S11: a bitc that exits 0 but prints nothing: exit 1, no file written
+rm -rf "$t/state"
+rc=0; FAKE_EMPTY=1 SAMPLE_DATE=2000-04-01 sh "$sc" >"$t/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "S11: exit $rc, want 1"
+[ ! -e "$d/status-2000-04-01.jsonl" ] || fail "S11: an empty report created the day's file"
+
+# S12: no temp file is left behind by any case above
+n=0; for f in "$t/tmp"/status-sample.*; do [ -e "$f" ] && n=$((n + 1)); done
+[ "$n" = 0 ] || fail "S12: $n temp files left in TMPDIR"
 echo "status-sample_test: ok"
