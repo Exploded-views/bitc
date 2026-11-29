@@ -109,11 +109,13 @@ func checkSchema(schema map[string]any, targets []schemaTarget) []string {
 	return problems
 }
 
-// describedOptional is whether a schema property's description says it may be missing.
+// describedOptional is whether a schema property's description carries the "Optional:" marker the
+// schema uses for optional-but-always-emitted fields. A bare "absent" is not enough: descriptions
+// of omitempty fields say "absent otherwise" too.
 func describedOptional(prop any) bool {
 	m, _ := prop.(map[string]any)
 	d, _ := m["description"].(string)
-	return strings.Contains(d, "Optional") || strings.Contains(d, "absent")
+	return strings.Contains(d, "Optional:")
 }
 
 func loadSchema(t *testing.T) map[string]any {
@@ -154,6 +156,19 @@ func TestSchemaCheckCatchesAWaiterPropertyMissingFromTheSchema(t *testing.T) {
 	delete(schemaNode(cp, []string{"properties", "pools", "items", "properties", "waiters", "items", "properties"}), "aged")
 	if problems := checkSchema(cp, statusTargets()); !hasProblem(problems, "Waiter.aged") {
 		t.Fatalf("no problem names Waiter.aged: %v", problems)
+	}
+}
+
+func TestSchemaCheckRejectsAnAbsentOtherwiseDescriptionOnAnAlwaysEmittedKey(t *testing.T) {
+	b, _ := json.Marshal(loadSchema(t))
+	var cp map[string]any
+	if err := json.Unmarshal(b, &cp); err != nil {
+		t.Fatal(err)
+	}
+	props := schemaNode(cp, []string{"properties", "pools", "items", "properties", "waiters", "items", "properties"})
+	props["waited_s"] = map[string]any{"description": "whole seconds from since to the report's time; absent otherwise"}
+	if problems := checkSchema(cp, statusTargets()); !hasProblem(problems, "Waiter.waited_s") {
+		t.Fatalf("no problem names Waiter.waited_s: %v", problems)
 	}
 }
 
