@@ -41,6 +41,10 @@ func isGate(pid int) bool {
 	return string(comm) == want
 }
 
+// isExiting is false on darwin: isGate reads the process name, which survives into exit, so a
+// gate on its way out is still recognised as the gate.
+func isExiting(pid int) bool { return false }
+
 // dieWithTest is a no-op on darwin, which has no Pdeathsig: a helper process that a test starts
 // from this test binary may be left running if a hang ends in a -timeout panic.
 func dieWithTest(c *exec.Cmd) {}
