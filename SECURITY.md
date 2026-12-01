@@ -2,9 +2,8 @@
 
 ## Supported versions
 
-bitc is pre-1.0. Security fixes go to the `main` branch, and the latest release (currently
-[v0.1.0](https://github.com/Exploded-views/bitc/releases/tag/v0.1.0)) is supported; older ones are
-not.
+bitc is pre-1.0. Security fixes go to the `main` branch, and the latest release is supported; older
+ones are not.
 
 | Version | Supported |
 | --- | --- |
