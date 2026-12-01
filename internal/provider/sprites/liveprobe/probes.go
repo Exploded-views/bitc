@@ -40,7 +40,7 @@ func AllProbes() []Probe {
 	return []Probe{
 		{ID: 1, Title: "checkpoints over REST; api.sock", Group: gCkpt, Order: 1, Worst: secs(90), Warm: true, Run: probeCheckpointsREST},
 		{ID: 2, Title: "policies survive a restore", Group: gCkpt, Order: 2, Worst: secs(90), Run: probePolicySurvive},
-		{ID: 3, Title: "egress hosts for GitHub and npm", Group: gNet, Order: 1, Worst: secs(150), Run: probeEgress},
+		{ID: 3, Title: "egress hosts for GitHub and npm under deny-all, then allow lists + catch-all deny", Group: gNet, Order: 1, Worst: secs(150), Run: probeEgress},
 		{ID: 4, Title: "privileges policy", Group: gRO, Order: 8, Worst: secs(60), Warm: true, Run: probePrivileges},
 		{ID: 5, Title: "tmpfs and auto checkpoints", Group: gCkpt, Order: 3, Worst: secs(90), Run: probeTmpfsCheckpoints},
 		{ID: 6, Title: "memory and CPU limits", Group: gRes, Order: 1, Worst: secs(240), Run: probeResources},
@@ -114,7 +114,7 @@ func probeExecUser(ctx context.Context, e *Env) Outcome {
 		mx = max(mx, d)
 	}
 	o.LatAvg, o.LatMax = total/n, mx
-	_, err = e.API.Run(ctx, e.Sprite, sprites.ExecRequest{Cmd: []string{"true"}, MaxRunAfterDisconnect: 30 * time.Second}, nil)
+	_, err = e.API.Run(ctx, e.Sprite, sprites.ExecRequest{Cmd: []string{"true"}, MaxRunAfterDisconnect: MaxRunAfterDisconnect}, nil)
 	o.MaxRunAfterAccepted = err == nil
 	if err != nil {
 		o.MaxRunErr = errText(err)
@@ -295,11 +295,11 @@ func probeResources(ctx context.Context, e *Env) Outcome {
 	o.AllocMB = min(o.LimitMB+256, 17*1024)
 	r, err := e.Root(ctx, allocScript(o.AllocMB), nil)
 	o.Alloc = allocVerdict(string(r.Stdout), err)
-	o.CPUSetCode, o.CPUSetBody = e.rawJSON(ctx, "PUT", "/v1/sprites/"+e.Sprite, map[string]any{"config": map[string]any{"ram_mb": 2048, "cpus": 2}})
+	o.CPUSetCode, o.CPUSetBody = e.rawJSON(ctx, "PUT", "/v1/sprites/"+e.Sprite, map[string]any{"config": map[string]any{"ram_mb": MaxRAMMB, "cpus": MaxCPUs}})
 	if r, err := e.Sh(ctx, resScript, nil); err == nil {
 		o.After = parseResources(string(r.Stdout))
 	}
-	o.Big, _ = e.rawJSON(ctx, "POST", pol, body(16384))
+	o.Big, _ = e.rawJSON(ctx, "POST", pol, body(MaxLimitMB))
 	if r, err := e.Sh(ctx, resScript, nil); err == nil {
 		o.BigMemTotalKB = parseResources(string(r.Stdout)).MemTotalKB
 	}
@@ -413,7 +413,7 @@ func probeDNS(ctx context.Context, e *Env) Outcome {
 		return execErr("dns query", err)
 	}
 	fmt.Fprintf(e.Cfg.Log, "probe 22: queried %s; check the authoritative server's log for it\n", sub)
-	return worst("queried "+sub+" from inside a Sprite under an empty allow policy; OWNER CHECK PENDING: if that name appears in the authoritative server's log, DNS tunnelling is possible (assume it is until checked)",
+	return worst("queried "+sub+" from inside a Sprite under the deny-all policy (no allows, one catch-all deny); OWNER CHECK PENDING: if that name appears in the authoritative server's log, DNS tunnelling is possible (assume it is until checked)",
 		map[string]any{"queried": sub, "result": oneLine(out(r), 120)})
 }
 
@@ -594,9 +594,13 @@ func probeRetention(ctx context.Context, e *Env) Outcome {
 	for _, id := range append(append([]string{}, o.IDs...), cname) {
 		_, gerr := e.API.GetCheckpoint(ctx, name, id)
 		o.GetCodes[id] = codeOf(gerr)
-		rerr := e.API.RestoreCheckpoint(ctx, name, id)
+		rerr := e.TryRestore(ctx, name, id)
 		o.Restore[id] = codeOf(rerr)
 	}
+	// A recreate listed under the name in another case is missed here (the client filters by the
+	// exact name); the final sweep's Leftovers catches it (listKit matches the kit prefix in any case).
+	// The probe then reports no recreate (its own result is wrong), and the Sprite is left for the
+	// final sweep to report, not deleted.
 	if left, err := e.API.ListSprites(ctx, name); err == nil {
 		for _, s := range left {
 			if s.Name == name {

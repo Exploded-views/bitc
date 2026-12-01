@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Exploded-views/bitc/internal/admit"
 	"github.com/Exploded-views/bitc/internal/config"
@@ -36,7 +38,8 @@ type Holder struct {
 
 type Waiter struct {
 	Job      string         `json:"job"`
-	Class    string         `json:"class"` // high | normal
+	Class    string         `json:"class"`          // high | normal
+	Aged     bool           `json:"aged,omitempty"` // a normal waiter that has waited priority.aging: it queues as a high one does
 	Pid      int            `json:"pid"`
 	Since    string         `json:"since"`
 	WaitedS  int64          `json:"waited_s"`        // whole seconds from Since to the report's time
@@ -63,7 +66,12 @@ type Group struct {
 	Unknown []int `json:"unknown,omitempty"`
 }
 
+// goos is the host OS the memory section is reported for; tests override it.
+var goos = runtime.GOOS
+
 type Memory struct {
+	// Applies is false off Linux: there is no memory admission, so only FloorMiB (the configured floor) carries a value; the rest are zero.
+	Applies      bool   `json:"applies"`
 	AvailableMiB int64  `json:"available_mib"`
 	Readable     bool   `json:"readable"`
 	Source       string `json:"source"`
@@ -136,7 +144,12 @@ func ageText(s int64) string { return config.FormatDuration(time.Duration(s) * t
 // (read-only, best effort). On a Linux without a readable /proc/locks nothing is locked either:
 // the slot or unit shows as unknown (lock.Inspect, #24).
 func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
-	now := time.Now().UTC().Truncate(time.Second) // the report's own time: every age is measured to it
+	// the report's own time: every age is measured to it
+	return snapshotAt(e, l, only, time.Now().UTC().Truncate(time.Second))
+}
+
+// snapshotAt is Snapshot at the report time now.
+func snapshotAt(e *config.Effective, l state.Layout, only []string, now time.Time) Report {
 	r := Report{Version: "1", Time: now.Format(time.RFC3339), Pools: []Pool{}, Groups: []Group{}}
 	names := only
 	if len(names) == 0 {
@@ -154,6 +167,8 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 			p.Slots = cfg.Slots
 			p.Wait = config.FormatDuration(cfg.Wait)
 		}
+		var waiting []admit.TicketFile
+		unknownWaiter := map[string]bool{}
 		for _, t := range admit.ReadTickets(l, n) {
 			st := lock.Inspect(l.Tickets(n) + "/" + t.Name)
 			if st == lock.StateFree {
@@ -164,13 +179,19 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 				p.Holders = append(p.Holders, Holder{Job: red.String(t.T.Job), Slot: t.T.Slot, Pid: t.T.Pid, Cwd: red.String(t.T.Cwd),
 					Argv: redactAll(red, t.T.Argv), Provider: "local", Nested: t.T.Nested, Since: iso(t.T.HoldStarted), Units: t.T.Units, Unknown: unknown})
 			} else {
-				class := "normal"
-				if t.T.Class == 0 {
-					class = "high"
-				}
-				p.Waiters = append(p.Waiters, Waiter{Job: red.String(t.T.Job), Class: class, Pid: t.T.Pid, Since: iso(t.T.WaitStarted), WaitedS: ageS(now, t.T.WaitStarted), Units: t.T.Units,
-					Blocking: red.String(strings.Join(t.T.GroupWait, ",")), Unknown: unknown})
+				waiting = append(waiting, t)
+				unknownWaiter[t.Name] = unknown
 			}
+		}
+		// waiters in the order admission takes them at the report's time
+		sort.SliceStable(waiting, func(i, j int) bool { return admit.QueueBefore(e, now, waiting[i], waiting[j]) })
+		for _, t := range waiting {
+			class := "normal"
+			if t.T.Class == 0 {
+				class = "high"
+			}
+			p.Waiters = append(p.Waiters, Waiter{Job: red.String(t.T.Job), Class: class, Aged: admit.Aged(e, now, t.T), Pid: t.T.Pid, Since: iso(t.T.WaitStarted), WaitedS: ageS(now, t.T.WaitStarted), Units: t.T.Units,
+				Blocking: red.String(strings.Join(t.T.GroupWait, ",")), Unknown: unknownWaiter[t.Name]})
 		}
 		for i, q := range p.Waiters {
 			if i == 0 || q.WaitedS > *p.OldestWaitS {
@@ -197,8 +218,11 @@ func Snapshot(e *config.Effective, l state.Layout, only []string) Report {
 	if e.Test != nil {
 		root = e.Test.ProcfsRoot
 	}
-	avail, ok, src := admit.ReadMemory(root)
-	r.Memory = Memory{AvailableMiB: avail >> 20, Readable: ok, Source: src, FloorMiB: int64(e.Host.MemoryFloor) >> 20}
+	r.Memory = Memory{Applies: goos == "linux", FloorMiB: int64(e.Host.MemoryFloor) >> 20}
+	if r.Memory.Applies {
+		avail, ok, src := admit.ReadMemory(root)
+		r.Memory.AvailableMiB, r.Memory.Readable, r.Memory.Source = avail>>20, ok, src
+	}
 	r.IOPressure = ioPressure(e, root)
 	r.Legacy = redactAll(red, admit.LegacyHolders(e.Compat))
 	if RemoteSection != nil {
@@ -350,7 +374,7 @@ func (r Report) Text(w io.Writer) {
 				continue
 			}
 			if h.Unknown {
-				fmt.Fprintf(w, "  slot %d  unknown  %s  pid %d%s  since %s  %s\n", h.Slot, h.Job, h.Pid, unitsText(h.Units), h.Since, strings.Join(h.Argv, " "))
+				fmt.Fprintf(w, "  slot %d  unknown  %s  pid %d%s  since %s  %s\n", h.Slot, h.Job, h.Pid, unitsText(h.Units), h.Since, argvText(h.Argv))
 				continue
 			}
 			if h.Legacy {
@@ -365,14 +389,18 @@ func (r Report) Text(w io.Writer) {
 			if h.Nested {
 				nested = " nested"
 			}
-			fmt.Fprintf(w, "  slot %d  %s  pid %d%s%s  since %s  %s\n", h.Slot, h.Job, h.Pid, nested, unitsText(h.Units), h.Since, strings.Join(h.Argv, " "))
+			fmt.Fprintf(w, "  slot %d  %s  pid %d%s%s  since %s  %s\n", h.Slot, h.Job, h.Pid, nested, unitsText(h.Units), h.Since, argvText(h.Argv))
 		}
 		for _, q := range p.Waiters {
 			unk := ""
 			if q.Unknown {
 				unk = "  unknown"
 			}
-			fmt.Fprintf(w, "  waiting  %s  %s  pid %d%s  since %s (%s)%s\n", q.Job, q.Class, q.Pid, unitsText(q.Units), q.Since, ageText(q.WaitedS), unk)
+			class := q.Class
+			if q.Aged {
+				class += " (aged)"
+			}
+			fmt.Fprintf(w, "  waiting  %s  %s  pid %d%s  since %s (%s)%s\n", q.Job, class, q.Pid, unitsText(q.Units), q.Since, ageText(q.WaitedS), unk)
 		}
 		if p.LastStarved != "" {
 			fmt.Fprintf(w, "  last STARVED: %s\n", p.LastStarved)
@@ -385,7 +413,13 @@ func (r Report) Text(w io.Writer) {
 		}
 		fmt.Fprintf(w, "group %s: %d/%d units held%s\n", g.Name, len(g.Held), g.Units, unk)
 	}
-	if r.Memory.Readable {
+	if !r.Memory.Applies {
+		osName := goos
+		if osName == "darwin" {
+			osName = "macOS"
+		}
+		fmt.Fprintf(w, "memory: not used on %s (no memory admission)\n", osName)
+	} else if r.Memory.Readable {
 		fmt.Fprintf(w, "memory: %d MiB available (%s), floor %d MiB\n", r.Memory.AvailableMiB, r.Memory.Source, r.Memory.FloorMiB)
 	} else {
 		fmt.Fprintf(w, "memory: unreadable (%s)\n", r.Memory.Source)
@@ -396,6 +430,36 @@ func (r Report) Text(w io.Writer) {
 	for _, x := range r.Legacy {
 		fmt.Fprintf(w, "legacy: %s\n", x)
 	}
+}
+
+// argvMax bounds a holder's joined argv in status text, in bytes (before escaping).
+const argvMax = 512
+
+// argvText is a holder's argv on one line: joined, shortened as bitc history shortens a long
+// field (cut mark included), then every control character written as a visible escape: \n, \t
+// and \r, \xNN for the other C0 controls and DEL, and \uNNNN for the C1 controls (NEL among them)
+// and the Unicode line and paragraph separators. Invalid UTF-8 shows as U+FFFD. The text is for
+// reading, not reversible (a backslash is not escaped): status --json keeps the exact argv.
+func argvText(argv []string) string {
+	s := state.Shorten(strings.Join(argv, " "), argvMax)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // unitsText is "  units cpu=3 mem=1" (groups sorted), or "" when none.

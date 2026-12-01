@@ -145,8 +145,10 @@ func applyHost(p *problems, e *Effective, host layer, env map[string]string, cle
 		}
 		e.Groups[canon] = Group{Name: canon, Units: atLeast1(p, f, "groups."+g+".units", gs.Units, 1)}
 	}
+	e.Priority.Aging = 5 * time.Minute
 	if s.Priority != nil {
-		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd}
+		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd,
+			Aging: dur(p, f, "priority.aging", s.Priority.Aging, 5*time.Minute)}
 		for _, g := range s.Priority.HighCwd {
 			if err := ValidGlob(g); err != nil {
 				p.addf("%s: priority.high_cwd %q: %v", f, g, err)
@@ -196,7 +198,8 @@ func applyHost(p *problems, e *Effective, host layer, env map[string]string, cle
 			}
 			cg[canon] = stem
 		}
-		e.Compat = &Compat{LegacyDir: expandHome(c.LegacyDir, env), HoldEnv: c.HoldEnv, NamePrefix: c.NamePrefix, Groups: cg}
+		e.Compat = &Compat{LegacyDir: expandHome(c.LegacyDir, env), HoldEnv: c.HoldEnv, NamePrefix: c.NamePrefix, Groups: cg,
+			Flock: compatFlock(p, f, c.Flock, s.Pools, env)}
 	}
 	if t := s.Test; t != nil {
 		e.Test = &Test{}
@@ -387,6 +390,9 @@ func mergePools(p *problems, e *Effective, host layer, repo *layer) {
 		pool.Timeout = positiveDur(p, host.file, key+".timeout", hp.Timeout)
 		pool.Memory = size(p, host.file, key+".memory", hp.Memory, 0)
 		pool.IOPressureMax = percent(p, host.file, key+".io_pressure_max", hp.IOPressureMax)
+		if hp.Container != nil {
+			pool.Container = containerOf(p, host.file, key+".container", hp.Container)
+		}
 		for g, units := range hp.Groups {
 			gc := CanonName(g)
 			grp, ok := e.Groups[gc]
@@ -472,6 +478,9 @@ func mergePools(p *problems, e *Effective, host layer, repo *layer) {
 		addHooks(p, e, &pool.Hooks, host.file, key, "host", hp.Hooks)
 		if repo != nil {
 			addHooks(p, e, &pool.Hooks, repo.file, key, "repo", rp.Hooks)
+		}
+		if pool.Container != nil && len(pool.Hooks.Wrap) > 0 {
+			p.addf("%s: %s.container cannot be combined with %s.hooks.wrap (the container is the command's wrapper)", host.file, key, key)
 		}
 		if rp.Remote != nil {
 			pool.Remote = poolRemote(p, repo.file, key+".remote", rp.Remote)
@@ -640,6 +649,9 @@ func repoRemote(p *problems, file string, r *repoRemoteSchema) *RepoRemote {
 		if !sha256RE.MatchString(t.SHA256) || !strings.HasPrefix(t.URL, "https://") {
 			p.addf("%s: remote.tools[%d] needs an https url and a 64-hex sha256", file, i)
 		}
+		if hasSpaceOrControl(t.URL) {
+			p.addf("%s: remote.tools[%d].url must not contain whitespace or control characters", file, i)
+		}
 		out.Tools = append(out.Tools, Tool{Name: t.Name, Arch: firstNonEmpty(t.Arch, "amd64"), URL: t.URL, SHA256: t.SHA256})
 	}
 	for i, s := range r.Setup {
@@ -725,4 +737,51 @@ func keyFileProblem(path string) string {
 		return fmt.Sprintf("%s must be owned by you and mode 600 (it is %o)", path, st.Mode&0o777)
 	}
 	return ""
+}
+
+// compatFlock validates [compat.flock.<pool>] (spec 12.2): every key set, absolute paths, a slot
+// template with {n}, a lock distinct from the gate, and a pool the host file declares.
+func compatFlock(p *problems, file string, in map[string]*compatFlockSchema, pools map[string]*poolSchema, env map[string]string) map[string]Flock {
+	if len(in) == 0 {
+		return nil
+	}
+	declared := map[string]bool{}
+	for name := range pools {
+		declared[CanonName(name)] = true
+	}
+	out := map[string]Flock{}
+	for raw, fl := range in {
+		canon := CanonName(raw)
+		key := "compat.flock." + raw
+		if !ValidPoolName(raw) {
+			p.addf("%s: %s: pool name is invalid", file, key)
+			continue
+		}
+		if !declared[canon] {
+			p.addf("%s: %s names no declared pool", file, key)
+		}
+		if _, dup := out[canon]; dup {
+			p.addf("%s: compat.flock %s: same pool spelled twice", file, canon)
+		}
+		if fl == nil {
+			fl = &compatFlockSchema{}
+		}
+		got := Flock{Lock: expandHome(fl.Lock, env), Gate: expandHome(fl.Gate, env), Slot: expandHome(fl.Slot, env), Exclusive: fl.Exclusive}
+		for _, k := range []struct{ name, v string }{{"lock", got.Lock}, {"gate", got.Gate}, {"slot", got.Slot}} {
+			switch {
+			case k.v == "":
+				p.addf("%s: %s.%s is required", file, key, k.name)
+			case !filepath.IsAbs(k.v):
+				p.addf("%s: %s.%s must be an absolute path", file, key, k.name)
+			}
+		}
+		if got.Slot != "" && !strings.Contains(got.Slot, "{n}") {
+			p.addf("%s: %s.slot must contain {n}", file, key)
+		}
+		if got.Lock != "" && got.Lock == got.Gate {
+			p.addf("%s: %s: lock and gate must be different files", file, key)
+		}
+		out[canon] = got
+	}
+	return out
 }

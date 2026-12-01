@@ -62,9 +62,15 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `pools.<pool>.remote.env` | repo | unset |
 | `pools.<pool>.remote.env_unset` | repo | unset |
 | `pools.<pool>.remote.arch` | repo | `["amd64"]` |
+| `pools.<pool>.container.image` | host | `required` |
+| `pools.<pool>.container.runtime` | host | `docker` |
+| `pools.<pool>.container.mounts` | host | `[]` |
+| `pools.<pool>.container.cpus` | host | unset |
+| `pools.<pool>.container.memory` | host | unset |
 | `groups.<group>.units` | host | `required` |
 | `priority.high_cwd_contains` | host | `[]` |
 | `priority.high_cwd` | host | `[]` |
+| `priority.aging` | host | `5m` |
 | `detach.wait_timeout` | host | `9m` |
 | `vars` | project | unset |
 | `remote_limits.worktrees` | host | `[]` |
@@ -82,6 +88,10 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `compat.hold_env` | host | unset |
 | `compat.name_prefix` | host | unset |
 | `compat.groups` | host | unset |
+| `compat.flock.<pool>.lock` | host | `required` |
+| `compat.flock.<pool>.gate` | host | `required` |
+| `compat.flock.<pool>.slot` | host | `required` |
+| `compat.flock.<pool>.exclusive` | host | `false` |
 | `test.procfs_root` | host | unset |
 | `test.time_scale` | host | unset |
 | `test.http_results` | host | unset |

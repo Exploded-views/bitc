@@ -19,7 +19,8 @@
             "unknown": {"type": "boolean", "description": "true when the slot is in use as far as its ticket or lock file shows but this host cannot read lock holders (Linux without a readable /proc/locks); whether the holder is alive is not known, no pid is claimed for a legacy holder, and the slot is neither held nor free. Absent otherwise"}}}},
         "waiters": {"type": "array", "items": {"type": "object", "required": ["job", "class", "pid", "since"],
           "properties": {"job": {"type": "string"}, "class": {"enum": ["high", "normal"]}, "pid": {"type": "integer"}, "since": {"type": "string"}, "group_wait": {"type": "string"},
-            "waited_s": {"type": "integer", "description": "whole seconds from since to the report's time"},
+            "aged": {"type": "boolean", "description": "true for a normal waiter that has waited priority.aging as of the report's time, so it queues as a high one does (class stays normal); absent otherwise. Waiters are listed in the order admission takes them"},
+            "waited_s": {"type": "integer", "description": "whole seconds from since to the report's time. Optional: a report from before this field existed lacks it, so it is not in required"},
             "units": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "units asked for per group, with --units applied"},
             "unknown": {"type": "boolean", "description": "true when whether the waiter is alive cannot be read (Linux without a readable /proc/locks); absent otherwise"}}}}
       }}},
@@ -27,7 +28,8 @@
       "properties": {"name": {"type": "string"}, "units": {"type": "integer"}, "held": {"type": "array", "items": {"type": "integer"}},
       "unknown": {"type": "array", "items": {"type": "integer"}, "description": "units whose holder cannot be read (Linux without a readable /proc/locks); absent when empty"}}}},
     "memory": {"type": "object", "required": ["available_mib", "readable", "source", "floor_mib"],
-      "properties": {"available_mib": {"type": "integer"}, "readable": {"type": "boolean"}, "source": {"type": "string"}, "floor_mib": {"type": "integer"}}},
+      "properties": {"applies": {"type": "boolean", "description": "false off Linux (macOS has no memory admission), where only floor_mib (the configured floor) carries a value, the other fields are zero or empty, and status text says \"not used\"; true on Linux. Optional: a report from before this field existed lacks it, so it is not in required"},
+        "available_mib": {"type": "integer"}, "readable": {"type": "boolean"}, "source": {"type": "string"}, "floor_mib": {"type": "integer"}}},
     "io_pressure": {"type": "object", "required": ["full_avg60", "readable", "source", "max"],
       "description": "optional, additive: PSI io pressure beside memory; present only when an io_pressure_max is configured (host or pool), absent in older reports",
       "properties": {

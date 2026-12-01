@@ -76,10 +76,13 @@ conformance-race-shard:
 lint: darwin-vet
 	$(GO) vet ./...
 	golangci-lint run
+	sh scripts/gofmt-check.sh .
+	sh scripts/gofmt-check_test.sh
 	sh scripts/scrub_test.sh
 	sh scripts/retry_test.sh
 	sh scripts/coverage-merge_test.sh
 	sh scripts/conformance-shards_test.sh
+	sh scripts/status-sample_test.sh
 
 # The test code must compile for darwin: test code that needs Linux carries a linux build constraint
 # or a _linux file name.
