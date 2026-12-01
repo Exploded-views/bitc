@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/Exploded-views/bitc/conformance/harness"
 )
 
 // bypassGate is the -bypass-gate test flag: TestMain then starts every command directly, as before
@@ -33,7 +35,9 @@ func TestMain(m *testing.M) {
 	if bypassGate {
 		startFn = startDirect
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	harness.CleanupFakeDocker() // the fake docker the container tests built
+	os.Exit(code)
 }
 
 // startDirect is startGate without a gate: the command is the started process, already past its

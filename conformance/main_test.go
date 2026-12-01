@@ -78,6 +78,7 @@ func TestMain(m *testing.M) {
 		os.RemoveAll(holdDir)
 		os.RemoveAll(stubDir)
 		os.RemoveAll(sshDir)
+		harness.CleanupFakeDocker()
 		os.Exit(code)
 	}
 	dir, err := os.MkdirTemp("", "bitc-conformance-")
@@ -97,6 +98,7 @@ func TestMain(m *testing.M) {
 	os.RemoveAll(holdDir)
 	os.RemoveAll(stubDir)
 	os.RemoveAll(sshDir)
+	harness.CleanupFakeDocker()
 	os.Exit(code)
 }
 

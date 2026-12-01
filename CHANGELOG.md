@@ -9,6 +9,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Local pools can run their commands in a docker container (OrbStack on a Mac).
+  `pools.<p>.container = { image, runtime = "docker", mounts, cpus, memory }` (host file only)
+  keeps admission, slots, groups, FIFO and the time limit as they are, and runs the admitted
+  command as `docker run` with the work tree mounted at the same path as the working directory;
+  the exit status is the command's. Each container is named `bitc-<ticket id>` (unique per run,
+  so runs that share a `--name` never remove each other's) and labelled `bitc.job`, `bitc.pool`,
+  `bitc.state` and `bitc.ticket`, and bitc force-removes it at the time limit, on INT, TERM or
+  HUP, on `bitc cancel`, and when bitc is SIGKILLed (a guard process on a lifeline pipe, on Linux
+  and macOS). `bitc sweep` and the next admission remove orphaned containers by label, and a
+  sweep error aborts the sweep: nothing more is deleted (containers removed earlier in it stay
+  removed) and `bitc sweep` exits 69 after the rest of its work. Every removal is by full
+  container id (from the cidfile or `docker ps --no-trunc`), never by name; docker runs with
+  bitc's own environment, and an env value docker's env file cannot hold (line break, NUL,
+  invalid UTF-8, 64 KiB or more) is 78 naming the key. The container gets a minimal environment,
+  not the host's, in a 0600 `--env-file` that bitc removes when the run ends (its values never
+  reach docker's command line). A missing docker CLI, or docker failing before the container
+  exists, is exit 69; a bad `container` table is 78. See [docs/containers.md](docs/containers.md)
+  ([#60](https://github.com/Exploded-views/bitc/issues/60)).
 - `[providers.runpod] pod_env = { NAME = "value" }` adds host-set variables to the RunPod pod's
   environment at create. Host file only (a repository file that sets it is refused), at most 16
   entries; names match `^[A-Z][A-Z0-9_]{0,63}$` and may not be `PATH`, `HOME`, `SHELL`, `USER`,
