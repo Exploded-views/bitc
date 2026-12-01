@@ -162,6 +162,9 @@ type Group struct {
 type Priority struct {
 	HighCwdContains []string
 	HighCwd         []string
+	// Aging is how long a normal ticket waits before it queues with the high tickets by arrival
+	// time (priority.aging); 0 turns aging off.
+	Aging time.Duration
 }
 
 type Detach struct{ WaitTimeout time.Duration }

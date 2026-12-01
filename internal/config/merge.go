@@ -128,8 +128,10 @@ func applyHost(p *problems, e *Effective, host layer, env map[string]string, cle
 		}
 		e.Groups[canon] = Group{Name: canon, Units: atLeast1(p, f, "groups."+g+".units", gs.Units, 1)}
 	}
+	e.Priority.Aging = 5 * time.Minute
 	if s.Priority != nil {
-		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd}
+		e.Priority = Priority{HighCwdContains: s.Priority.HighCwdContains, HighCwd: s.Priority.HighCwd,
+			Aging: dur(p, f, "priority.aging", s.Priority.Aging, 5*time.Minute)}
 		for _, g := range s.Priority.HighCwd {
 			if err := ValidGlob(g); err != nil {
 				p.addf("%s: priority.high_cwd %q: %v", f, g, err)
@@ -621,6 +623,9 @@ func repoRemote(p *problems, file string, r *repoRemoteSchema) *RepoRemote {
 		}
 		if !sha256RE.MatchString(t.SHA256) || !strings.HasPrefix(t.URL, "https://") {
 			p.addf("%s: remote.tools[%d] needs an https url and a 64-hex sha256", file, i)
+		}
+		if hasSpaceOrControl(t.URL) {
+			p.addf("%s: remote.tools[%d].url must not contain whitespace or control characters", file, i)
 		}
 		out.Tools = append(out.Tools, Tool{Name: t.Name, Arch: firstNonEmpty(t.Arch, "amd64"), URL: t.URL, SHA256: t.SHA256})
 	}
