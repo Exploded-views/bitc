@@ -85,6 +85,17 @@ func (f *FakeDocker) HoldRecord() {
 		f.h.T.Fatal(err)
 	}
 	f.h.Env = MergeEnv(f.h.Env, []string{"FAKE_DOCKER_RECORD_AFTER=" + dir})
+	// A test that fails before its release still frees every held fake. No Fatal or Error here.
+	f.h.T.Cleanup(func() { _ = os.WriteFile(filepath.Join(dir, "all"), nil, 0o600) })
+}
+
+// RemoveRecordGates deletes the gate directory of HoldRecord, as the end of a test does: a held
+// fake then stops waiting and writes its record. ReleaseRecord must not be called after it.
+func (f *FakeDocker) RemoveRecordGates() {
+	f.h.T.Helper()
+	if err := os.RemoveAll(filepath.Join(f.h.Root, "record-gates")); err != nil {
+		f.h.T.Fatal(err)
+	}
 }
 
 // ReleaseRecord lets the fake write the running record of the container name (see HoldRecord).

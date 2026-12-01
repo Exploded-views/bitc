@@ -334,8 +334,9 @@ func TestDK5_SigkilledBitcLeavesNoContainer(t *testing.T) {
 	if fd.Running(name) { // the held record: the command ran first, the order the race produced
 		t.Fatal("the record says running while it is held")
 	}
-	dkWaitRunning(h, fd, name)
-	fd.ReleaseAllRecords() // the later run is not held
+	// the gate directory going away (a finished test) ends the hold: the fake then records the run
+	fd.RemoveRecordGates() // the later run is not held either
+	h.Until(func() bool { return fd.Running(name) }, 20*time.Second)
 	envf := dkEnvFilePath(t, fd, "k1")
 	if dkGone(envf) {
 		t.Fatal("the env file is gone while the container runs")
@@ -673,11 +674,21 @@ func TestDK13_DockerSeesTheCallersEnvironmentNotThePools(t *testing.T) {
 func TestDK14_TheGuardRemovesWithTheCallersEnvironment(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	// runs after HoldRecord's cleanup (LIFO) and before the temp dir goes: a held test that ends
+	// frees every held fake
+	gate := filepath.Join(h.Root, "record-gates", "all")
+	t.Cleanup(func() {
+		if _, err := os.Stat(gate); err != nil {
+			t.Errorf("the held fakes were not freed at the end of the test: %v", err)
+		}
+	})
+	fd.HoldRecord()
 	h.HostConfig("[pools.box]\ncontainer = { image = \"" + dkImage + "\" }\nenv = { DOCKER_HOST = \"tcp://pool-env\" }\n")
 	pidFile := filepath.Join(h.Root, "pid")
 	p := h.StartWith([]string{"DOCKER_HOST=unix:///caller.sock"}, append([]string{"run", "--name", "g1", "box", "--"}, dkPidFile(pidFile)...)...)
 	dkWaitPid(h, pidFile)
 	name := dkName(t, fd, "g1")
+	dkWaitRunning(h, fd, name)
 	p.Signal(syscall.SIGKILL)
 	if r := p.Wait(); r.Code != 137 {
 		t.Fatalf("%+v", r)

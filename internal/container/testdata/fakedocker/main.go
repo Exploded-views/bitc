@@ -124,6 +124,9 @@ func holdRecord(name string) {
 		return
 	}
 	for {
+		if _, err := os.Stat(d); err != nil { // the test's gate directory is gone: nothing will release us
+			return
+		}
 		for _, g := range []string{name, "all"} {
 			if _, err := os.Stat(filepath.Join(d, g)); err == nil {
 				return
