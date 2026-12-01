@@ -27,6 +27,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reach docker's command line). A missing docker CLI, or docker failing before the container
   exists, is exit 69; a bad `container` table is 78. See [docs/containers.md](docs/containers.md)
   ([#60](https://github.com/Exploded-views/bitc/issues/60)).
+- `[providers.runpod] pod_env = { NAME = "value" }` adds host-set variables to the RunPod pod's
+  environment at create. Host file only (a repository file that sets it is refused), at most 16
+  entries; names match `^[A-Z][A-Z0-9_]{0,63}$` and may not be `PATH`, `HOME`, `SHELL`, `USER`,
+  `PUBLIC_KEY`, `JUPYTER_PASSWORD`, `WGETRC`, `XDG_CONFIG_HOME`, `IFS`, `SYSTEM_WGETRC`,
+  `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSLKEYLOGFILE`, `GLIBC_TUNABLES`, `HOSTALIASES`,
+  `RES_OPTIONS`, `TMPDIR`, `ENV`, `BASH_ENV`, `LOCALDOMAIN` or `PS4`, start with `BITC_`,
+  `RUNPOD_`, `LD_`, `SSH_`, `SSL_`, `GIT_`, `GO`, `CGO_`, `CURL_` or `MALLOC_`, or end with
+  `_PROXY`; values are at most 256 bytes, with no control character and no `{{`. A value under a
+  name containing `TOKEN`, `KEY`, `SECRET`, `PASS`, `AUTH` or `CRED` joins the run's redaction
+  list from 8 bytes; any other value joins only at 16 bytes or more and when it does not start
+  with `/`. Shorter values stay out so flags and counts such as `TOKENIZERS_PARALLELISM=false`
+  are not rewritten in every history line. The ownership tag and the other `BITC_` keys cannot be set, the job does not
+  receive the entries, and `bitc config explain` shows the names with `<redacted>`
+  ([#47](https://github.com/Exploded-views/bitc/issues/47)).
+- `[compat.flock.<pool>]` lets bitc share a pool with shell callers built on ONE lock file (the
+  `flock heavy.lock cmd`, gate and slot-file shape), so bitc, live shell holders and bare `flock`
+  callers exclude each other in both directions. Keys `lock`, `gate`, a `slot` template with
+  `{n}` and `exclusive` (default false; `true` for a bench pool that takes the gate and the lock
+  exclusive). Status and doctor do not show shell holders of these pools; a busy legacy lock ends
+  `STARVED <pool> (legacy pool: <path> busy)`. Time-boxed like `[compat]` (spec 12.2)
+  ([#33](https://github.com/Exploded-views/bitc/issues/33)).
 - A runbook and example script for sampling `bitc status --json` on a timer, with daily files and a retention bound ([#43](https://github.com/Exploded-views/bitc/issues/43)).
 - A host key `priority.aging` (default `5m`; `0s` turns aging off). A normal caller that has waited this long queues with the high tickets by arrival time instead of behind all of them ([#56](https://github.com/Exploded-views/bitc/issues/56)).
 - `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)` ([#106](https://github.com/Exploded-views/bitc/pull/106)).
@@ -70,6 +91,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attached; the probe kit's raw API call cannot change a network policy. Sprites jobs stay refused
   in this release: this only makes the policy itself correct
   ([#6](https://github.com/Exploded-views/bitc/issues/6)).
+
+### Security
+
+- On macOS an exec plugin provider now needs `[host] experimental_remote = true`, as on Linux.
+  In 0.1.5 a `[providers.<type>]` table with a `plugin` pin (a remote provider with spend
+  accounting) loaded and ran on macOS without the flag, although remote providers are off by
+  default everywhere. Without it the load is now refused with exit 78 and the usual message (plus
+  the cleanup line for `sweep`, `doctor --remote` and a host with leftovers). The built-in `ssh`,
+  `runpod` and `sprites` tables stay refused on macOS whatever the flag says.
 
 ## [0.1.5] - 2026-11-16
 
