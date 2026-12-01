@@ -99,6 +99,35 @@ func Held(path string) bool {
 	return false
 }
 
+// TryHoldExisting takes path's lock without blocking, on the file that is there (it never
+// creates it), for a caller about to remove something because nobody holds it: Inspect only looks,
+// and a look can miss a holder, so the removal is made under the lock instead. It returns:
+//   - StateFree with the open file, now locked: the caller holds the lock through its removal,
+//     then closes the file, which releases it;
+//   - StateFree with no file when path is not there;
+//   - StateHeld when another open file description holds it;
+//   - StateUnknown with the error for anything else (the caller keeps what it would remove).
+func TryHoldExisting(path string) (*File, State, error) {
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, StateFree, nil
+		}
+		return nil, StateUnknown, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := &File{f: os.NewFile(uintptr(fd), path), Path: path}
+	ok, err := f.TryLock()
+	switch {
+	case err != nil:
+		f.Close()
+		return nil, StateUnknown, &os.PathError{Op: "flock", Path: path, Err: err}
+	case !ok:
+		f.Close()
+		return nil, StateHeld, nil
+	}
+	return f, StateFree, nil
+}
+
 func fcntlGetfd(fd int) (int, error) { return unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0) }
 
 // inProbe is a test seam: Inspect calls it while it inspects the lock, at the latest point
@@ -109,6 +138,10 @@ var inProbe func()
 // procLocksPath is where Inspect reads the kernel's lock table; a test points it elsewhere to reach
 // the no-procfs path. The same rules as inProbe apply: only tests write it, never in parallel.
 var procLocksPath = "/proc/locks"
+
+// readProcLocks is the one read of the kernel's lock table; a test replaces it to make a look miss
+// a line, as the kernel's paged read can. The same rules as inProbe apply.
+var readProcLocks = func() ([]byte, error) { return os.ReadFile(procLocksPath) }
 
 // State is what a read-only look at a lock found.
 type State int
@@ -151,19 +184,47 @@ func SetProcLocksPath(p string) (restore func()) {
 // seccomp denial, gVisor) a flock cannot be seen without taking it, so the answer is
 // StateUnknown and no lock is taken (#24). Locks of processes outside this pid namespace are not
 // listed in /proc/locks.
+//
+// The kernel hands /proc/locks out a page at a time and the list shifts when other locks go, so
+// one look can miss a held lock. Inspect looks again until two looks in a row agree, and calls a
+// lock held when inspectLooks looks never do. A look can still be wrong both times, so a caller
+// that removes something on "free" takes the lock itself first (TryHoldExisting).
 func Inspect(path string) State {
 	var st unix.Stat_t
 	if unix.Lstat(path, &st) != nil {
 		return StateFree
 	}
-	b, err := os.ReadFile(procLocksPath)
-	if err != nil {
+	maj, mnr := devMajorMinor(&st)
+	prev, ok := look(maj, mnr, st.Ino)
+	if !ok {
 		return inspectNoProcLocks(path)
 	}
 	if inProbe != nil {
 		inProbe()
 	}
-	maj, mnr := devMajorMinor(&st)
+	for i := 1; i < inspectLooks; i++ {
+		s, ok := look(maj, mnr, st.Ino)
+		if !ok {
+			return inspectNoProcLocks(path)
+		}
+		if s == prev {
+			return s
+		}
+		prev = s
+	}
+	return StateHeld
+}
+
+// inspectLooks bounds the looks one Inspect makes at /proc/locks while they keep disagreeing.
+const inspectLooks = 8
+
+// look is one read of /proc/locks: whether it lists a flock on the device and inode, or false
+// when the table cannot be read.
+func look(maj, mnr uint32, ino uint64) (State, bool) {
+	b, err := readProcLocks()
+	if err != nil {
+		return StateUnknown, false
+	}
 	for _, line := range strings.Split(string(b), "\n") {
 		// "1: FLOCK  ADVISORY  WRITE 1234 00:2b:5678 0 EOF"; a blocked waiter has "->" in f[1]
 		f := strings.Fields(line)
@@ -176,10 +237,10 @@ func Inspect(path string) State {
 		}
 		ma, e1 := strconv.ParseUint(id[0], 16, 32)
 		mi, e2 := strconv.ParseUint(id[1], 16, 32)
-		ino, e3 := strconv.ParseUint(id[2], 10, 64)
-		if e1 == nil && e2 == nil && e3 == nil && uint32(ma) == maj && uint32(mi) == mnr && ino == st.Ino {
-			return StateHeld
+		i, e3 := strconv.ParseUint(id[2], 10, 64)
+		if e1 == nil && e2 == nil && e3 == nil && uint32(ma) == maj && uint32(mi) == mnr && i == ino {
+			return StateHeld, true
 		}
 	}
-	return StateFree
+	return StateFree, true
 }

@@ -76,6 +76,35 @@ func ticketState(l state.Layout, pools []os.DirEntry, id string) (lock.State, st
 	return st, why
 }
 
+// holdTicket takes the lock of the ticket with this id, in every pool that has it, for a removal
+// that a look (ticketState) called free: a look can miss a holder, so the removal is made under
+// the lock. StateFree comes with release, which the caller runs after the removal; StateHeld means
+// a live run holds it (nothing is taken); StateUnknown, with why, means a lock could not be taken
+// (nothing is kept taken, and the caller keeps what it would remove).
+func holdTicket(l state.Layout, pools []os.DirEntry, id string) (release func(), st lock.State, why string) {
+	var held []*lock.File
+	let := func() {
+		for _, f := range held {
+			_ = f.Close()
+		}
+	}
+	for _, p := range pools {
+		f, s, err := lock.TryHoldExisting(filepath.Join(l.Tickets(p.Name()), id+".json"))
+		switch s {
+		case lock.StateHeld:
+			let()
+			return func() {}, lock.StateHeld, ""
+		case lock.StateUnknown:
+			let()
+			return func() {}, lock.StateUnknown, "its ticket lock cannot be taken: " + err.Error()
+		}
+		if f != nil {
+			held = append(held, f)
+		}
+	}
+	return let, lock.StateFree, ""
+}
+
 // list is every container (running or not) that carries this state dir's label, with its ticket's state.
 func list(ctx context.Context, runtime string, l state.Layout, pools []os.DirEntry, env []string) ([]Found, error) {
 	ctx, cancel := context.WithTimeout(ctx, removeLimit)
@@ -128,7 +157,19 @@ func Sweep(ctx context.Context, runtime string, l state.Layout, env []string, dr
 			kept(f)
 		default:
 			if !dry {
-				if err := Remove(ctx, runtime, f.ID, env); err != nil {
+				// the look said free; the removal is made holding the ticket lock (a look can miss a holder)
+				release, st, why := holdTicket(l, pools, f.Ticket)
+				switch st {
+				case lock.StateHeld:
+					continue // a live run owns it after all: never reported
+				case lock.StateUnknown:
+					f.Live, f.Why = lock.StateUnknown, why
+					kept(f)
+					continue
+				}
+				err := Remove(ctx, runtime, f.ID, env)
+				release()
+				if err != nil {
 					return fmt.Errorf("cannot remove %s: %w", f.Name, err)
 				}
 			}
@@ -152,8 +193,12 @@ func sweepFiles(l state.Layout, pools []os.DirEntry) {
 		if !ok || !ticketIDRE.MatchString(id) {
 			continue
 		}
-		if st, _ := ticketState(l, pools, id); st == lock.StateFree {
+		if st, _ := ticketState(l, pools, id); st != lock.StateFree {
+			continue
+		}
+		if release, st, _ := holdTicket(l, pools, id); st == lock.StateFree {
 			_ = os.Remove(filepath.Join(l.ContainersDir(), e.Name()))
+			release()
 		}
 	}
 }
