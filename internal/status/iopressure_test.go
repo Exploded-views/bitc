@@ -42,6 +42,10 @@ func ioStatusEnv(t *testing.T, psi string) (*config.Effective, state.Layout) {
 const statusPSI = "some avg10=0.00 avg60=9.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=3.25 avg300=0.00 total=1\n"
 
 func TestStatusShowsIOPressureNextToMemory(t *testing.T) {
+	// the Linux memory line (macOS prints "memory: not used on macOS ...", see snapshotMemory)
+	old := goos
+	goos = "linux"
+	t.Cleanup(func() { goos = old })
 	e, l := ioStatusEnv(t, statusPSI)
 	r := Snapshot(e, l, nil)
 	if r.IOPressure == nil || !r.IOPressure.Readable || r.IOPressure.FullAvg60 != 3.25 || r.IOPressure.Max != 20 ||
