@@ -31,6 +31,8 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `pools.<pool>.providers_exclude` | repo | unset |
 | `pools.<pool>.remote_limits.size` | host | unset |
 | `pools.<pool>.remote_limits.timeout` | host | `90m` |
+| `pools.<pool>.remote_limits.data_centers` | host | unset |
+| `pools.<pool>.remote_limits.us_only` | host | `false` |
 | `pools.<pool>.env` | project | unset |
 | `pools.<pool>.env_default` | project | unset |
 | `pools.<pool>.env_unset` | project | unset |

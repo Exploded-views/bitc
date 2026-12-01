@@ -106,6 +106,44 @@ func TestK11_CPUFallbackRestatesTheLedgerAtTheCreatedPrice(t *testing.T) {
 	}
 }
 
+// A create that walks CPU types and data centres: the pool's data-centre list (US only) replaces
+// the provider's, the walk is type-major (every centre for the preferred type, then the fallback),
+// each attempt names one centre, and one stderr line names the types and centres (#7).
+func TestK12_CreateWalksTypesThenDataCentres(t *testing.T) {
+	h := harness.New(t)
+	f, _ := rpRepo(t, h, "")
+	const one = `sizes = { cpu8 = { cpu_type = "cpu3c", vcpu = 8, usd_per_hour = 0.24 } }`
+	const chain = `sizes = { cpu8 = { cpu_type = "cpu3c", vcpu = 8, usd_per_hour = 0.24, fallback = [` +
+		`{ cpu_type = "cpu3g", vcpu = 8, usd_per_hour = 0.10 }] } }` + "\ndata_centers = [\"EU-RO-1\"]"
+	const limits = `remote_limits = { size = { runpod = "cpu8" }, timeout = "60m" }`
+	const poolDCs = `remote_limits = { size = { runpod = "cpu8" }, timeout = "60m", us_only = true, data_centers = { runpod = ["US-TX-3", "US-KS-2"] } }`
+	cfg := string(must(os.ReadFile(h.Config)))
+	if !strings.Contains(cfg, one) || !strings.Contains(cfg, limits) {
+		t.Fatalf("the host file has no %q or no %q", one, limits)
+	}
+	cfg = strings.Replace(strings.Replace(cfg, one, chain, 1), limits, poolDCs, 1)
+	h.Write(h.Config, cfg, 0o600)
+	f.Behave("no-capacity cpu3c")
+	f.Behave("no-capacity cpu3g@US-TX-3")
+	r := h.Run("run", "heavy", "--", "echo", "x")
+	if r.Code != 0 || r.Stdout != "x\n" {
+		t.Fatalf("%+v", r)
+	}
+	want := "cpu3c@US-TX-3,cpu3c@US-KS-2,cpu3g@US-TX-3,cpu3g@US-KS-2"
+	if got := strings.Join(f.TriedAt(), ","); got != want {
+		t.Fatalf("create attempts %q, want %q", got, want)
+	}
+	for i, a := range f.Attempts() {
+		dcs, _ := a["dataCenterIds"].([]any)
+		if len(dcs) != 1 {
+			t.Errorf("attempt %d sent dataCenterIds %v, want one centre", i, a["dataCenterIds"])
+		}
+	}
+	if n := strings.Count(r.Stderr, "bitc: runpod: size cpu8: no capacity for cpu3c in US-TX-3, created on cpu3g in US-KS-2 (8 vcpu, "); n != 1 {
+		t.Errorf("%d fallback notes on stderr, want 1:\n%s", n, r.Stderr)
+	}
+}
+
 func TestK5_RemoteCwdIsTheCallersSubdir(t *testing.T) {
 	h := harness.New(t)
 	f, wt := rpRepo(t, h, "")

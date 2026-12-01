@@ -95,7 +95,8 @@ type Info struct {
 	MaxName int
 }
 
-// JobSpec is one remote job (spec 8.1).
+// JobSpec is one remote job (spec 8.1). DataCenters is the pool's ordered data-centre list for the
+// provider (pools.<p>.remote_limits.data_centers); empty means the provider's own list, or none.
 type JobSpec struct {
 	Job, Pool    string
 	Argv         []string // argv[0] reduced to its basename
@@ -105,6 +106,7 @@ type JobSpec struct {
 	Ref          string
 	Sha          string
 	SizeKey      string
+	DataCenters  []string
 	Timeout      time.Duration
 	Created      time.Time
 	Deadline     time.Time // D = create + start_timeout + timeout

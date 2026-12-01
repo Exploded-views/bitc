@@ -15,6 +15,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fallbacks in order; any other error still ends the create. The cap check assumes the dearest
   type, the ledger books the price of the type that was created, and one stderr line names the
   size and the type ([#8](https://github.com/Exploded-views/bitc/issues/8)).
+- RunPod data centres. `data_centers = ["US-TX-3", "US-KS-2"]` in `[providers.runpod]` is an
+  ordered list of one to eight data centres. A create walks it type-major: each CPU type of the
+  size in every data centre in order, one data centre per attempt, moving on only when there is
+  no capacity. A pool can set its own list with `remote_limits.data_centers = { runpod = [...] }`,
+  and `remote_limits.us_only = true` makes a config error (exit 78) of any data centre in effect
+  for the pool whose ID does not start with `US-`; it is a check, never a filter (host file only).
+  The stderr note names the data centre when a fallback was used
+  ([#7](https://github.com/Exploded-views/bitc/issues/7)).
+
+### Changed
+
+- The one-entry `data_center` key in `[providers.runpod]` is now checked like each `data_centers`
+  entry (`[A-Z0-9][A-Z0-9-]{1,31}`); a value outside that shape is a config error (exit 78)
+  instead of a create that RunPod refuses. This includes `data_center = ""`, which used to mean
+  unset: remove the key instead ([#7](https://github.com/Exploded-views/bitc/issues/7)).
 
 ### Fixed
 
