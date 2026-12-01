@@ -23,6 +23,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are not rewritten in every history line. The ownership tag and the other `BITC_` keys cannot be set, the job does not
   receive the entries, and `bitc config explain` shows the names with `<redacted>`
   ([#47](https://github.com/Exploded-views/bitc/issues/47)).
+- `[compat.flock.<pool>]` lets bitc share a pool with shell callers built on ONE lock file (the
+  `flock heavy.lock cmd`, gate and slot-file shape), so bitc, live shell holders and bare `flock`
+  callers exclude each other in both directions. Keys `lock`, `gate`, a `slot` template with
+  `{n}` and `exclusive` (default false; `true` for a bench pool that takes the gate and the lock
+  exclusive). Status and doctor do not show shell holders of these pools; a busy legacy lock ends
+  `STARVED <pool> (legacy pool: <path> busy)`. Time-boxed like `[compat]` (spec 12.2)
+  ([#33](https://github.com/Exploded-views/bitc/issues/33)).
 - A runbook and example script for sampling `bitc status --json` on a timer, with daily files and a retention bound ([#43](https://github.com/Exploded-views/bitc/issues/43)).
 - A host key `priority.aging` (default `5m`; `0s` turns aging off). A normal caller that has waited this long queues with the high tickets by arrival time instead of behind all of them ([#56](https://github.com/Exploded-views/bitc/issues/56)).
 - `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)` ([#106](https://github.com/Exploded-views/bitc/pull/106)).
