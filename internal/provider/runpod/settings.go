@@ -90,8 +90,33 @@ func decodeFallback(name string, raw any, preferred string) ([]CPU, error) {
 	return out, nil
 }
 
+// decodeDataCenters reads data_centers: an ordered list of 1 to config.MaxDataCenters IDs, each
+// checked by charset and length only (RunPod refuses an unknown ID at create).
+func decodeDataCenters(v any) ([]string, error) {
+	var ids []string
+	switch l := v.(type) {
+	case []string:
+		ids = l
+	case []any:
+		for i, e := range l {
+			s, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("data_centers[%d] must be a string", i)
+			}
+			ids = append(ids, s)
+		}
+	default:
+		return nil, fmt.Errorf("data_centers must be a list of 1 to %d data-centre IDs", config.MaxDataCenters)
+	}
+	if why := config.DataCenterListProblem(ids); why != "" {
+		return nil, fmt.Errorf("data_centers %s", why)
+	}
+	return ids, nil
+}
+
 type Settings struct {
 	Image, APIBase, ProxyDomain, Cloud, DataCenter string
+	DataCenters                                    []string
 	Sizes                                          map[string]Size
 	Disk                                           config.Size
 	Port                                           int
@@ -131,6 +156,11 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 			}
 		case "data_center":
 			s.DataCenter, err = str(k)
+			if err == nil && !config.ValidDataCenterID(s.DataCenter) {
+				err = fmt.Errorf("data_center %q must match ^[A-Z0-9][A-Z0-9-]{1,31}$", s.DataCenter)
+			}
+		case "data_centers":
+			s.DataCenters, err = decodeDataCenters(raw[k])
 		case "disk":
 			var v string
 			if v, err = str(k); err == nil {
@@ -178,6 +208,12 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 		if err != nil {
 			return s, err
 		}
+	}
+	if s.DataCenter != "" {
+		if _, both := raw["data_centers"]; both {
+			return s, fmt.Errorf("data_center and data_centers cannot both be set (data_centers is the ordered list; data_center is its one-entry form)")
+		}
+		s.DataCenters = []string{s.DataCenter}
 	}
 	if s.Image == "" {
 		return s, fmt.Errorf("image is required")

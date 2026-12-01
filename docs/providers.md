@@ -56,6 +56,35 @@ cap check assumes the dearest type of the list, and the ledger books the type th
 The list has one to four entries, each with exactly `cpu_type`, `vcpu` and `usd_per_hour` (> 0),
 and no repeated `cpu_type`. Details: [spec.md](spec.md) section 8.7.
 
+## RunPod: data centres
+
+`data_centers = ["US-TX-3", "US-KS-2"]` in `[providers.runpod]` is an ordered list of one to eight
+data centres to create in (`data_center = "<id>"` is its one-entry form; setting both is an
+error). An ID is checked by shape only, `[A-Z0-9][A-Z0-9-]{1,31}`, with no repeats: RunPod
+publishes no ID format, and it refuses an ID it does not know, which ends the create.
+
+Each create attempt names one data centre. The walk is type-major: the preferred CPU type is
+tried in every data centre in order, then the first fallback type in every data centre, and so
+on. Price is the first preference, so a cheaper type is never skipped for a nearer centre;
+RunPod prices a CPU type per vCPU, the same in every data centre, so the spend cap and the
+ledger work as in the section above. As with fallback types, only a "no capacity" answer moves
+on; any other error ends the create. With no data centres set, RunPod chooses one.
+
+A pool can set its own list, which replaces the provider's for that pool, and can require US
+data centres (host file only):
+
+```toml
+[pools.heavy]
+providers = ["runpod"]
+remote_limits = { size = { runpod = "cpu8" }, us_only = true, data_centers = { runpod = ["US-TX-3", "US-KS-2"] } }
+```
+
+`us_only = true` is a fail-closed check, never a filter: every data centre in effect for the
+pool (its own list, else the provider's) must have an ID starting with `US-`, the prefix RunPod
+gives its US data centres, and any other ID (for example `CA-MTL-1`) is a config error (exit 78)
+naming the pool and the ID. A `us_only` pool with no data centres in effect is also exit 78,
+since RunPod would otherwise choose one anywhere.
+
 ## Extra pod environment (RunPod)
 
 `pod_env = { NAME = "value" }` in `[providers.runpod]` adds variables to the pod's environment when

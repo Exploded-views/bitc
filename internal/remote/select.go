@@ -398,7 +398,7 @@ func buildSpec(p *run.Prepared, typ string, core *config.Provider, prov provider
 	timeout := p.Pool.RemoteTimeout
 	bearer, macKey, nonce := jobSecrets(p.Eff)
 	j := &provider.JobSpec{Job: p.Job, Pool: p.Pool.Name, Argv: argv, Cwd: rel, SizeKey: p.Pool.RemoteSize[typ],
-		Timeout: timeout, Created: now, Deadline: now.Add(core.StartTimeout + timeout),
+		DataCenters: p.Pool.RemoteDCs[typ], Timeout: timeout, Created: now, Deadline: now.Add(core.StartTimeout + timeout),
 		Bearer: bearer, MacKey: macKey, Nonce: nonce, Install: state.Install16(secret),
 		Unprivileged: p.Eff.Test != nil, MaxName: maxName}
 	j.Expiry = j.Deadline.Add(15 * time.Minute)
