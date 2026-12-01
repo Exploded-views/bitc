@@ -4,10 +4,10 @@ package config
 // sprites on every path but a cleanup: Sprites jobs are refused in this release, with or without
 // experimental_remote, until the egress fix (#6) lands and is reviewed. A cleanup (sweep, doctor
 // --remote: LoadOptions.Cleanup) gets the provider as CleanupOnly instead.
-const SpritesRefusal = "Sprites jobs are refused in this release: their network policy does not restrict " +
-	"egress yet, and a job would receive the forwarded environment and the deploy key. `bitc sweep` can " +
-	"still clean up Sprites left by 0.1.0 (see https://github.com/Exploded-views/bitc/issues/6 and " +
-	"https://github.com/Exploded-views/bitc#known-issues)."
+const SpritesRefusal = "Sprites jobs are refused in this release: the network policy bitc sets is now " +
+	"correct (it ends in a deny-all rule), but enabling Sprites jobs is still tracked in " +
+	"https://github.com/Exploded-views/bitc/issues/6. `bitc sweep` can still clean up Sprites left by " +
+	"0.1.0 (see https://github.com/Exploded-views/bitc#known-issues)."
 
 // spritesRefused reports, from the decoded host file alone (nothing is read), whether it
 // configures sprites or a pool names it, and is refused for it. Off Linux the platform refusal of

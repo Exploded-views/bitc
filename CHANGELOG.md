@@ -93,6 +93,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attached; the probe kit's raw API call cannot change a network policy. Sprites jobs stay refused
   in this release: this only makes the policy itself correct
   ([#6](https://github.com/Exploded-views/bitc/issues/6)).
+- The Sprites refusal message, `docs/providers.md` and the README no longer say the network policy
+  leaves egress open (it now ends in a deny-all rule; Sprites jobs stay refused, and enabling them
+  is still tracked in [#6](https://github.com/Exploded-views/bitc/issues/6)), and
+  `docs/providers.md` lists every refused `pod_env` name.
 
 ### Security
 
