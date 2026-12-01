@@ -2,8 +2,8 @@ package lock
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -55,57 +55,47 @@ func TestInspectWithoutProcLocksIsUnknownAndTakesNoLock(t *testing.T) {
 // miss a held lock. Inspect looks again until two looks agree: one look that misses a held lock
 // never makes it free, a free lock costs two looks, and looks that never agree end as held.
 func TestInspectLooksAgainUntilTwoLooksAgree(t *testing.T) {
+	// The table is made here, not read from the kernel, so the looks are exactly what each case
+	// names: no real read can miss a line and make the test flake as the bug did.
 	p := filepath.Join(t.TempDir(), "unit.1.lock")
-	b, err := Open(p)
-	if err != nil {
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		t.Fatal(err)
-	}
-	defer b.Close()
-	if ok, _ := b.TryLock(); !ok {
-		t.Fatal("cannot lock")
 	}
 	var st unix.Stat_t
 	if err := unix.Stat(p, &st); err != nil {
 		t.Fatal(err)
 	}
 	maj, mnr := devMajorMinor(&st)
-	id := fmt.Sprintf(" %02x:%02x:%d ", maj, mnr, st.Ino)
+	other := "1: FLOCK  ADVISORY  WRITE 4242 00:01:1 0 EOF\n"
+	line := fmt.Sprintf("2: FLOCK  ADVISORY  WRITE 4343 %02x:%02x:%d 0 EOF\n", maj, mnr, st.Ino)
 	real := readProcLocks
 	t.Cleanup(func() { readProcLocks = real })
-	if table, err := real(); err != nil || !strings.Contains(string(table), id) {
-		t.Skipf("this host's /proc/locks does not list the lock (%v)", err)
-	}
 	calls := 0
-	// miss is the look that loses the held lock's line on the calls it names
-	miss := func(on func(int) bool) func() ([]byte, error) {
+	// table lists the lock on the looks sees names, and only the other lock on the rest
+	table := func(sees func(int) bool) func() ([]byte, error) {
 		return func() ([]byte, error) {
 			calls++
-			table, err := real()
-			if err != nil || !on(calls) {
-				return table, err
+			if sees(calls) {
+				return []byte(other + line), nil
 			}
-			var kept []string
-			for _, line := range strings.Split(string(table), "\n") {
-				if !strings.Contains(line+" ", id) {
-					kept = append(kept, line)
-				}
-			}
-			return []byte(strings.Join(kept, "\n")), nil
+			return []byte(other), nil
 		}
 	}
-	readProcLocks = miss(func(n int) bool { return n == 1 })
-	if s := Inspect(p); s != StateHeld {
-		t.Fatalf("a held lock that one look missed is %v, want held", s)
+	readProcLocks = table(func(n int) bool { return n != 1 }) // the first look misses it
+	if s := Inspect(p); s != StateHeld || calls != 3 {
+		t.Fatalf("a held lock that one look missed is %v after %d looks, want held after 3", s, calls)
 	}
-	readProcLocks = miss(func(n int) bool { return n%2 == 1 }) // every other look misses it
+	readProcLocks = table(func(n int) bool { return n%2 == 0 }) // every other look misses it
 	calls = 0
-	if s := Inspect(p); s != StateHeld {
-		t.Fatalf("a held lock whose looks never agree is %v, want held", s)
+	if s := Inspect(p); s != StateHeld || calls != inspectLooks {
+		t.Fatalf("a held lock whose looks never agree is %v after %d looks, want held after %d", s, calls, inspectLooks)
 	}
-	if err := b.Unlock(); err != nil {
-		t.Fatal(err)
+	readProcLocks = table(func(int) bool { return true })
+	calls = 0
+	if s := Inspect(p); s != StateHeld || calls != 2 {
+		t.Fatalf("a held lock is %v after %d looks, want held after 2", s, calls)
 	}
-	readProcLocks = miss(func(int) bool { return false })
+	readProcLocks = table(func(int) bool { return false })
 	calls = 0
 	if s := Inspect(p); s != StateFree || calls != 2 {
 		t.Fatalf("a free lock is %v after %d looks, want free after 2", s, calls)

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Exploded-views/bitc/internal/lock"
@@ -83,13 +84,18 @@ func ticketState(l state.Layout, pools []os.DirEntry, id string) (lock.State, st
 // (nothing is kept taken, and the caller keeps what it would remove).
 func holdTicket(l state.Layout, pools []os.DirEntry, id string) (release func(), st lock.State, why string) {
 	var held []*lock.File
+	var seen []os.FileInfo // the ticket files held so far: two pools/ entries can be one directory
 	let := func() {
 		for _, f := range held {
 			_ = f.Close()
 		}
 	}
 	for _, p := range pools {
-		f, s, err := lock.TryHoldExisting(filepath.Join(l.Tickets(p.Name()), id+".json"))
+		path := filepath.Join(l.Tickets(p.Name()), id+".json")
+		if fi, err := os.Stat(path); err == nil && slices.ContainsFunc(seen, func(s os.FileInfo) bool { return os.SameFile(s, fi) }) {
+			continue // already held, through another name for the same pool directory
+		}
+		f, s, err := lock.TryHoldExisting(path)
 		switch s {
 		case lock.StateHeld:
 			let()
@@ -100,6 +106,9 @@ func holdTicket(l state.Layout, pools []os.DirEntry, id string) (release func(),
 		}
 		if f != nil {
 			held = append(held, f)
+			if fi, err := os.Stat(path); err == nil {
+				seen = append(seen, fi)
+			}
 		}
 	}
 	return let, lock.StateFree, ""

@@ -121,7 +121,9 @@ container, so bitc removes it itself with `docker rm -f <container id>`:
   and a run's cidfile and env file, only while holding that ticket's lock itself: it takes the
   lock without waiting, keeps it through the removal and then lets it go. A ticket it finds held
   is a live run (left alone, not reported); one whose lock it cannot take is kept, with the reason
-  (`its ticket lock cannot be taken: <the error>`). `--dry-run` takes no lock. A sweep error aborts the sweep: the state dir's `pools/` cannot be read
+  (`its ticket lock cannot be taken: <the error>`). While the sweep holds a dead run's ticket lock
+  (for the length of one `docker rm -f`), that ticket reads as held: `bitc status` shows it, and a
+  prune at that moment leaves it for the next one. `--dry-run` takes no lock. A sweep error aborts the sweep: the state dir's `pools/` cannot be read
   (nothing says which runs are live) or the listing fails, and nothing is deleted; a removal
   fails, and nothing more is deleted, no further container and no cidfile or env file (containers
   removed earlier in that sweep stay removed). `bitc sweep` prints `container sweep aborted: <why>`,

@@ -339,6 +339,33 @@ func TestSweepNeverRemovesALiveRunWhoseLockTheLookMissed(t *testing.T) {
 	}
 }
 
+// Two pools/ entries that are one directory (a symlink alias) list a ticket twice; the sweep's
+// hold of it from the first must not read as a live run from the second.
+func TestSweepRemovesADeadRunListedByTwoAliasedPools(t *testing.T) {
+	f := newFake(t)
+	l, err := state.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0-0000000000000000002-bbbbbbbb"
+	if err := os.MkdirAll(l.Tickets("p"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(l.PoolDir("p"), l.PoolDir("q")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(l.Tickets("p"), id+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.plant("bitc-dead", map[string]string{LabelPool: "p", LabelState: StateHash(l.Root), LabelTicket: id})
+	var removed, kept []string
+	rec := func(into *[]string) func(Found) { return func(x Found) { *into = append(*into, x.Name) } }
+	if err := Sweep(context.Background(), f.path, l, f.env, false, rec(&removed), rec(&kept)); err != nil ||
+		len(removed) != 1 || len(kept) != 0 || f.exists("bitc-dead") {
+		t.Fatalf("err %v removed %v kept %v: a dead run's container listed by two aliased pools", err, removed, kept)
+	}
+}
+
 // A sweep error aborts the sweep and deletes nothing: neither an unreadable pools/ dir (nothing
 // says which tickets are held, #24) nor a docker call that fails halfway lets it go on removing.
 // No pools dir at all is not an error: there are simply no tickets.
