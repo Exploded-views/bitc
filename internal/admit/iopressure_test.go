@@ -189,7 +189,7 @@ func TestAcquireAdmitsBelowTheMaxAndOnRecovery(t *testing.T) {
 		}
 		done <- err
 	}()
-	waitTickets(t, r, "heavy", 1)
+	waitTickets(t, r, "heavy", 1, done)
 	// by state, not by time: the waiter has not been admitted
 	if n := runningTickets(r, "heavy"); n != 0 {
 		t.Fatalf("%d running tickets under pressure", n)
@@ -223,9 +223,9 @@ func TestIOPressureWaitersAreAdmittedInFIFOOrder(t *testing.T) {
 		}()
 	}
 	start("first")
-	waitTickets(t, r, pool.Name, 1)
+	waitTickets(t, r, pool.Name, 1, results)
 	start("second")
-	waitTickets(t, r, pool.Name, 2)
+	waitTickets(t, r, pool.Name, 2, results)
 	// by state, not by time: nobody is running and nobody has been admitted
 	if n := runningTickets(r, pool.Name); n != 0 {
 		t.Fatalf("%d running tickets under pressure", n)
@@ -257,11 +257,21 @@ func TestIOPressureWaitersAreAdmittedInFIFOOrder(t *testing.T) {
 	second.h.Release()
 }
 
-// waitTickets blocks until the pool has n tickets. It yields rather than sleeping; go test's
-// -timeout is the net.
-func waitTickets(t *testing.T, r Request, pool string, n int) {
+// waitTickets blocks until the pool has n tickets. It yields rather than sleeping. Its deadline is
+// a safety net that only fails the test, and a result already on failed (an Acquire that returned
+// before its ticket existed) is reported at once with its error instead of being waited out.
+func waitTickets[T any](t *testing.T, r Request, pool string, n int, failed <-chan T) {
 	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
 	for len(ReadTickets(r.Layout, pool)) < n {
+		select {
+		case res := <-failed:
+			t.Fatalf("Acquire returned before %d tickets existed: %+v", n, res)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pool %s never reached %d tickets", pool, n)
+		}
 		runtime.Gosched()
 	}
 }

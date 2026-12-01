@@ -384,8 +384,8 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 			return fail(reason, nil)
 		}
 	}
-	// IO pressure (pools with a limit, outside a verified nested hold or legacy claim): after the memory check and
-	// before the reservation, so a refusal leaves nothing reserved
+	// IO pressure (pools with a limit, outside a verified nested hold or legacy claim): after the
+	// memory check and before the reservation, so a refusal leaves nothing reserved
 	if a.io != nil {
 		if ok, reason := a.io.Check(); !ok {
 			return fail(reason, nil)

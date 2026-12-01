@@ -2,9 +2,12 @@ package conformance
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -69,7 +72,7 @@ func TestIO2_WaitsHoldingNothingThenAdmitsWhenPressureFalls(t *testing.T) {
 	w := h.Start("run", "lint", "--", "sh", "-c", "echo ran > "+ran)
 	h.Until(func() bool { return len(tickets(h, "lint")) == 1 }, 10*time.Second)
 	// by state, not by time: nothing running, no slot held, and the command never started
-	if n := runningTickets(h, "lint"); n != 0 || w.Exited() || lockHeld(filepath.Join(h.State, "pools", "lint", "slot.1.lock")) {
+	if n, held := settledState(t, h, "lint"); n != 0 || w.Exited() || held {
 		t.Fatalf("a pressure waiter was admitted or holds a slot (running tickets %d)", n)
 	}
 	if _, err := os.Stat(ran); err == nil {
@@ -81,6 +84,84 @@ func TestIO2_WaitsHoldingNothingThenAdmitsWhenPressureFalls(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err != nil {
 		t.Fatalf("the command never ran after the pressure fell: %v", err)
+	}
+}
+
+// settledState reads a pool's state between attempts: it takes admit.lock with a blocking flock,
+// which a waiter's attempt holds from start to end (its own slot lock included), so a probe never
+// lands inside a correct build's brief per-attempt hold of slot.1.lock.
+func settledState(t *testing.T, h *harness.H, pool string) (running int, slotHeld bool) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(h.State, "admit.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Errorf("open admit.lock: %v", err)
+		return 0, true
+	}
+	defer f.Close() // closing releases the flock
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		t.Errorf("lock admit.lock: %v", err)
+		return 0, true
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return runningTickets(h, pool), lockHeld(filepath.Join(h.State, "pools", pool, "slot.1.lock"))
+}
+
+// holdFlock opens path (creating it) and takes a blocking exclusive flock; closing the file releases it.
+func holdFlock(t *testing.T, path string) *os.File {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	return f
+}
+
+// TestIO8_StateProbeWaitsForAnInFlightAttempt reproduces a correct waiter's in-flight attempt from
+// the test: it holds admit.lock and slot.1.lock as an attempt does (the slot lock is taken under
+// admit.lock and released before it). The state probe IO2 and IO3 use must not report while that
+// lasts; once the attempt ends it reports the settled state: nothing running, no slot held.
+func TestIO8_StateProbeWaitsForAnInFlightAttempt(t *testing.T) {
+	h := harness.New(t)
+	admitLock := holdFlock(t, filepath.Join(h.State, "admit.lock"))
+	slotLock := holdFlock(t, filepath.Join(h.State, "pools", "lint", "slot.1.lock"))
+	type result struct {
+		running  int
+		slotHeld bool
+	}
+	started := make(chan struct{})
+	got := make(chan result, 1)
+	go func() {
+		close(started)
+		n, held := settledState(t, h, "lint")
+		got <- result{n, held}
+	}()
+	<-started
+	for i := 0; i < 1000; i++ { // let the probe run; no timer, the receive below is the verdict
+		runtime.Gosched()
+	}
+	select {
+	case r := <-got:
+		t.Fatalf("the probe reported during an in-flight attempt: %+v", r)
+	default:
+	}
+	// the attempt ends as fail() ends it: slot lock first, then admit.lock
+	slotLock.Close()
+	admitLock.Close()
+	if r := <-got; r.running != 0 || r.slotHeld {
+		t.Fatalf("settled state misreported: %+v", r)
 	}
 }
 
@@ -112,8 +193,7 @@ func TestIO3_RefusedWaitersKeepTheirQueuePosition(t *testing.T) {
 	h.Until(func() bool { return len(tickets(h, "lint")) == 2 }, 10*time.Second)
 	// by state, not by time: no ticket running, no slot held, and no command has started (each
 	// writes the order file first thing, so a gate that ignored the pressure leaves it behind)
-	if n := runningTickets(h, "lint"); n != 0 || first.Exited() || second.Exited() ||
-		lockHeld(filepath.Join(h.State, "pools", "lint", "slot.1.lock")) {
+	if n, held := settledState(t, h, "lint"); n != 0 || first.Exited() || second.Exited() || held {
 		t.Fatalf("a waiter was admitted under pressure (running tickets %d)", n)
 	}
 	if _, err := os.Stat(order); err == nil {

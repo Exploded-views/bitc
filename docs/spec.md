@@ -152,7 +152,8 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   unreadable (<path>)`. `max <m>%` is the host's; it reads `max off` when only pools set one. Each
   pool whose own max differs from the host's is then listed, sorted by name, as `, <pool> <n>%`, or
   `, <pool> off` for a pool that turns the check off with `0` (so `max 20%, free off, heavy 7.5%`);
-  a pool not listed follows the host's max. `--json` adds the optional `io_pressure` object
+  a pool not listed follows the host's max; the list follows the `only` pool filter of the call
+  (`status [POOL...]`). `--json` adds the optional `io_pressure` object
   (`full_avg60`, `readable`, `source`, `max`, and `pools` when any, `0` meaning off). With no max
   configured both are absent, as in older reports.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their

@@ -87,6 +87,7 @@ rows = [
   { id = "IO5", task = "1.4", ported = "TestIO5_StatusShowsIOPressureAndTheSchemaAllowsIt", desc = "status shows the IO pressure line and an optional io_pressure object the schema allows; absent with no limit" },
   { id = "IO6", task = "1.4", ported = "TestIO6_DoctorWarnsWhenPSIIsMissing", desc = "doctor warns (never fails) when PSI is missing and reports it when readable" },
   { id = "IO7", task = "1.4", ported = "TestIO7_InvalidValueIsAConfigError", desc = "an io_pressure_max outside 0 to 100 or of the wrong type is a config error (78)" },
+  { id = "IO8", task = "1.4", ported = "TestIO8_StateProbeWaitsForAnInFlightAttempt", desc = "the state probe of the IO tests takes admit.lock, so it never reports a waiter's in-flight attempt (its brief slot lock) as an admission" },
 
   # E: environment exported to the command
   { id = "E1", task = "1.5b", ported = "TestE1_PoolEnvSetsAndUnsets", desc = "pool env sets variables (replacing inherited values) and env_unset removes them" },
