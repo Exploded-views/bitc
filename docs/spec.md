@@ -125,7 +125,12 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 ### 3.3 `status`, `sweep`, `doctor`, `cancel`
 
 - **status** (`--json`: `docs/status.schema.json`): holders (job, slot, pid, cwd, argv, provider,
-  `nested`), waiters, last STARVED reason, groups, memory, per-provider resources, spend, breaker.
+  `nested`), waiters, last STARVED reason, groups, memory (off Linux there is no memory admission:
+  text says `memory: not used on macOS (no memory admission)`, `--json` has `memory.applies: false`),
+  per-provider resources, spend, breaker.
+  In text, each holder is one line: its argv is joined, cut after 512 bytes with ` [truncated]`,
+  and every control character (C0, DEL, C1) and Unicode line or paragraph separator is escaped
+  (`\n`, `\t`, `\r`, `\xNN`, `\uNNNN`). That form is for reading; `--json` keeps the exact argv.
   On Linux without a readable `/proc/locks` (no procfs, an LSM or seccomp denial, gVisor) a lock
   cannot be inspected without taking it, and status never takes one: a slot or group unit that is
   in use as far as its ticket or lock file shows reads `unknown` (text), `"unknown": true` on
@@ -136,6 +141,11 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   seconds). `--json` adds per pool `wait` (the configured wait) and, only with waiters,
   `oldest_wait_s`, and per waiter `waited_s` (integer seconds). Every age is measured to the
   report's own `time`, so text and JSON agree.
+  Waiters are listed in the order admission takes them at the report's `time`: effective class
+  (a high waiter, or a normal one that has waited `priority.aging`, first), then wait start, then
+  ticket name. Such an aged normal waiter keeps `"class": "normal"` and has `"aged": true` (present
+  only when true); the text shows its class as `normal (aged)`. Nested waiting tickets are listed
+  in the same order, although admission's queue count skips them.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).
@@ -241,7 +251,7 @@ only (repo: 78). **narrowable**: others may only narrow it (widening: 78 in a fi
 | --- | --- | --- | --- |
 | `[host]` except `state_dir`, `poll` | host | — | — |
 | `host.state_dir` / `host.poll` | host | `BITC_DIR`, `--state-dir` / `BITC_POLL` (≥ 100ms) | replaces |
-| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` | host | — | — |
+| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` (including `aging`) | host | — | — |
 | `pools.<p>.groups_max.<g>` | host | `--units <g>=<k>` may not ask for more; `<g>` must be in the pool's `groups`, the value `1..groups.<g>.units` (else 78 naming the key) | — |
 | `[defaults] wait`, `pools.<p>.wait` | host, narrow=min | repo `wait`, `--wait` | minimum |
 | `pools.<p>.timeout` (a duration above 0; unset: no limit) | host, narrow=min | `--timeout` (a local run only) | minimum, unset counting as infinite |
@@ -289,7 +299,7 @@ and a test fails when a tag, the reference and this table disagree.
 | `defaults.slots` / `defaults.wait` (pools inherit both) | `1` / `10m` | host / narrowable |
 | `pools.<p>.memory`, `groups` / `providers` | none / `["local"]` | host / narrowable |
 | `pools.<p>.on_signal`, `refuse`, hooks; hook `timeout`, `refuse_exit` | `terminate`, none, none; `60s`, `[64]` | project |
-| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` | `9m` (fits a 10-minute tool cap) / `[]` | host |
+| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` / `priority.aging` | `9m` (fits a 10-minute tool cap) / `[]` / `5m` (`0s`: off) | host |
 | `remote_limits.worktrees`, `forward_env_allow`, `forward_env_force` / `on_failure` | `[]` (nothing goes remote) / `next` (`stop`: fail) | host |
 | `pools.<p>.remote_limits.size.<type>` / `.timeout` | unset = ineligible for that provider / `90m` | host / narrowable |
 | `providers.<t>.name_prefix`, `daily_usd`, `max_live`, `launch_wait`, `start_timeout` | `bitc`, required, `2`, `5m`, `20m` | host (core, 8.5) |
@@ -418,8 +428,11 @@ group, not a pool`.
    `running` ticket SIGKILL `-pgid` if its leader still matches `leader_start`, else every process
    of that pgid started since the hold; unlink; print `bitc: reaped orphaned <pool> job <job>
    (supervisor died)`); **priority** (a normal ticket waits while the pool has a live high ticket,
-   waiting or running; per pool, never per group); **queue** (eligible iff its `(class,
-   timestamp)` position < free slots); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
+   waiting or running, or a legacy high marker; per pool, never per group; a normal ticket that
+   has waited `priority.aging` (default `5m`, `0s` off, scaled by `[test] time_scale`) is aged and
+   skips this step); **queue** (eligible iff its `(effective class, wait start, name)` position <
+   free slots; a high ticket and an aged normal ticket are both effective class 0, so they queue by
+   when each began to wait); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
    (`g` is busy if an older live ticket of any consumer pool lists it in `group_wait`, else take
    `units` free `groups/<g>/unit.<j>.lock`, j = 1..k; all or none, setting `group_wait` on failure,
    cleared on admission or another failure cause); **compat locks** (12); **memory** (pools with
@@ -1551,7 +1564,7 @@ Each is a `changed` row in `behaviours.toml`; they are listed in 15.
   to local or retries; signals stay absorbed through all cleanup and cut the create-retry wait short.
 - Sweep tears down only resources with this install's owner tag; others need `--foreign` (legacy
   deleted any pool pod past timeout + 15 min, account-wide).
-- The host sampler is dropped (`status --json` from a timer replaces it).
+- The host sampler is dropped (`status --json` from a timer replaces it; see [status-timer.md](status-timer.md)).
 - State lives in `~/.local/state/bitc` (`$XDG_STATE_HOME/bitc`), never in a cache dir (legacy kept it
   under the cache dir, which cache cleaners may wipe).
 - Internal errors (bitc's own bugs) exit 69 with `bitc: internal error: <msg>` (legacy:

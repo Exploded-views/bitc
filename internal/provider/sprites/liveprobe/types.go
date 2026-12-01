@@ -64,6 +64,10 @@ type Report struct {
 	Leftovers   []string // Sprites the final sweep found
 	Preexisting []string // Sprites of an earlier run found and deleted before the first create
 	Fatal       string   // a failure that stopped the run before any probe
+
+	// GuardRefusals counts the raw requests (and RawDeleteSprite calls) the guard refused; each
+	// one failed the probe that sent it.
+	GuardRefusals int
 }
 
 // Probe is one item of design section 9.
@@ -110,6 +114,7 @@ type API interface {
 	Run(ctx context.Context, name string, r sprites.ExecRequest, stdin []byte) (sprites.ExecResult, error)
 	Exec(ctx context.Context, name string, r sprites.ExecRequest) (*sprites.Session, error)
 	Raw(ctx context.Context, method, path string, q url.Values, body any) (int, []byte)
+	RawDeleteSprite(ctx context.Context, name string) (int, []byte)
 	Organization(ctx context.Context) (sprites.OrgInfo, error)
 	ListConnections(ctx context.Context) ([]string, error)
 	ListCheckpoints(ctx context.Context, name string) ([]sprites.Checkpoint, error)

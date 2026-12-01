@@ -258,6 +258,12 @@ rows = [
   { id = "RB3", task = "2.5", ported = "TestRB3_BuiltInKnownHostsPinTheForgeOnly", desc = "the built-in known hosts pin the forge's host keys and nothing else" },
   { id = "RB4", task = "2.2b", ported = "TestRB4_ToolsArePinned", desc = "every tool the pod downloads is pinned by sha256" },
   { id = "RB5", task = "1.1", dropped = "the image is host configuration, not behaviour", desc = "pods boot one project's CI image" },
+  { id = "RB6", task = "2.2b", ported = "TestRB6_StubKeepsTheKeysFromItsFetchAndChecksumTools", desc = "the download stub keeps BITC_DEPLOY_KEY and RUNPOD_API_KEY from curl and sha256sum and gives both only to the agent it execs (issue 73)" },
+  { id = "RB7", task = "2.2b", ported = "TestRB7_StubKeepsTheKeysFromWgetToo", desc = "the download stub keeps both keys from wget and sha256sum too, on the wget path" },
+  { id = "RB8", task = "2.2b", ported = "TestRB8_StubPassesTheURLLiterallyToCurl", desc = "the download stub hands the agent URL to curl exactly as configured: a $ or a backtick in it is not expanded by sh" },
+  { id = "RB9", task = "2.2b", ported = "TestRB9_StubPassesTheURLLiterallyToWget", desc = "the download stub hands the agent URL to wget exactly as configured, on the wget path" },
+  { id = "RB10", task = "2.2b", ported = "TestRB10_StubComparesTheSumLiterally", desc = "the download stub single-quotes the expected sha256, so a sum holding a shell variable is compared literally and never expands to the real sum" },
+  { id = "RB11", task = "2.2b", ported = "TestRB11_ToolURLWithWhitespaceOrControlCharactersIsRefused", desc = "a remote tool url holding whitespace or a control character is refused at config load (exit 78), as the agent url is" },
 
   # RE: pod side (one row per reference block)
   { id = "RE1", task = "2.2b", ported = "TestRE1_BootFetchCheckoutMarkers", desc = "the agent boots, fetches the ref, checks out the sha and brackets the command's output with BEGIN and EXIT markers" },
@@ -311,6 +317,10 @@ rows = [
   { id = "AG11", task = "agent-build", ported = "TestAG11_BuildAgentCommitMissingLocallyIsIneligible", desc = "a build agent commit absent from the work tree's repository makes the remote attempt ineligible (the job falls back)" },
   { id = "AG12", task = "agent-build", ported = "TestAG12_SweepRemovesAStaleAgentRef", desc = "sweep deletes an agent ref older than 3h (a crashed host or failed delete) and leaves a fresh one" },
   { id = "AG13", task = "agent-build", ported = "TestAG13_BuildStubExecsTheAgentWithUmask022", desc = "the build stub restores umask 022 before it execs the verified agent (the stub runs under 077 for the key; the agent creates job-user-traversable dirs)" },
+  { id = "AG14", task = "agent-build", ported = "TestAG14_BuildStubKeepsTheDeployKeyOutOfCheckoutAndBuild", desc = "the build stub unsets BITC_DEPLOY_KEY before it writes the key file, so no git step and no go build sees it (issue 73)" },
+  { id = "AG15", task = "agent-build", ported = "TestAG15_BuildStubGivesTheDeployKeyToTheAgent", desc = "the build stub gives BITC_DEPLOY_KEY back only on the agent's exec line, so the agent still boots with the key (issue 73)" },
+  { id = "AG16", task = "agent-build", ported = "TestAG16_BuildStubKeepsTheRunPodKeyFromCheckoutAndBuildAndGivesItToTheAgent", desc = "the build stub keeps RUNPOD_API_KEY from git and go and gives it back only on the agent's exec line (issue 73)" },
+  { id = "AG17", task = "agent-build", ported = "TestAG17_BuildStubUnsetsBothKeysBeforeItsFirstCommand", desc = "the build stub unsets BITC_DEPLOY_KEY and RUNPOD_API_KEY before its first command, so even its own mkdir, chmod and rm see neither (issue 73)" },
 
   # RS: results server (one row per reference block)
   { id = "RS1", task = "2.2a", ported = "TestRS1_ServesOnlyTheResultFilesWithTheBearer", desc = "the results server serves out.log, err.log, artifacts.tar.gz, result.json and state.json under /v1 only with the bearer" },
@@ -473,6 +483,7 @@ rows = [
   { id = "REL3", task = "3.1", ported = "TestREL3_ReleaseTargetsThePublicRepoAsADraft", desc = "the release config targets the public repo as a draft, the Makefile has release-check verifying all eight assets (linux and darwin tarballs and bare binaries) against checksums.txt, and RELEASING.md names the release URL and lists the eight assets" },
   { id = "REL4", task = "3.1", ported = "TestREL4_ReleaseWorkflowUploadsADraftWithTheJobToken", desc = "release.yml: a goreleaser dry run (check, snapshot, --skip=publish, no secret) on pull requests; on a pushed v* tag goreleaser uploads a draft with the job's own GITHUB_TOKEN; contents: write only under the release job, read at the top; pins, toolchain and tools as ci.yml; .goreleaser.yaml stays draft; RELEASING.md names no personal token" },
   { id = "AR13", task = "X.1", ported = "TestAR13_DoctorRemoteExits78ForAnUnusableModuleDir", desc = "doctor --remote prints a fail line and exits 78 for an agent module_dir that is not a clean git tree (ineligible at run), and exits 0 for a clean one" },
+  { id = "AR14", task = "X.1", ported = "TestAR14_AgentURLWithWhitespaceOrControlCharactersIsRefused", desc = "an agent url holding whitespace or a control character is refused at load with exit 78, and one holding only shell metacharacters and {arch} still loads" },
   { id = "XD1", task = "X.1", ported = "TestXD1_NoListenerModeRunsOnceAndExits", desc = "no-listener mode (spec port -1): the agent binds nothing, mirrors its stdout to agent.log in the results dir, records agent.pid, runs the job once and exits by itself after result.json; a second boot is LOST and exits" },
   { id = "XD2", task = "X.1", ported = "TestXD2_BootPayloadIsLengthPrefixedAndTruncationRefused", desc = "the boot payload is an 8-byte big-endian length then that many bytes of JSON; EOF before it, a zero length or bad JSON is a truncated payload, and over 8 MiB is refused" },
   { id = "XD3", task = "X.1", ported = "TestXD3_BootStdinThroughTheBinary", desc = "__agent --boot-stdin reads the payload from stdin, re-execs through the memfd with no listener and runs the job to exit 0; a truncated payload or a listener spec prints refused: <why>, exits 65 and starts nothing" },

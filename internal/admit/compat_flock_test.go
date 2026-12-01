@@ -189,7 +189,7 @@ func TestFlockWaitingExclusivePoolKeepsItsFIFOClaim(t *testing.T) {
 		r := rig.r(pool)
 		a := &admission{r: r, pool: pool, notes: io.Discard, compat: NewCompat(r.Eff.Compat, r.Layout)}
 		me, err := newTicket(r.Layout, pool.Name, Ticket{Pid: os.Getpid(), Start: self.Start, Argv: r.Argv, Cwd: "/w", Job: "j",
-			Class: 1, Units: pool.Groups, State: "waiting", Token: randHex(8)})
+			Class: 1, Units: pool.Groups, State: "waiting", Token: randHex(8)}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

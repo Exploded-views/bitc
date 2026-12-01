@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,240 @@ func TestRunnerDeletesTheSpriteWhenAProbeFailsOrPanics(t *testing.T) {
 	}
 	if len(rep.Report.Sprites) != 2 || !rep.Report.Sprites[0].DeleteOK || !rep.Report.Sprites[1].DeleteOK {
 		t.Fatalf("Sprite book: %+v", rep.Report.Sprites)
+	}
+}
+
+func TestDeleteAnyDeletesOddNames(t *testing.T) {
+	r := newRig(t, nil)
+	names := []string{
+		"bitcproof-t1-a b",
+		"bitcproof-t1-a,b",
+		"bitcproof-t1-a:b",
+		"bitcproof-t1-a@b",
+		"bitcproof-t1-a%b",
+		"bitcproof-t1-caf" + string(rune(0x00e9)),
+		"bitcproof-t1-A_B.c",
+		"bitcproof-t1-a;b",
+		"bitcproof-t1-a?b",
+		"bitcproof-t1-a#b",
+	}
+	for _, name := range names {
+		r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+		err := deleteAny(context.Background(), r.c, name)
+		if err != nil {
+			t.Errorf("deleteAny(%q) = %v, want nil", name, err)
+		}
+		if st := r.f.Status(name); st != "" {
+			t.Errorf("deleteAny(%q): the Sprite is still live (status %q)", name, st)
+		}
+	}
+}
+
+func TestDeleteAnyFallback404MatchesANormalisedListing(t *testing.T) {
+	ctx := context.Background()
+	lists := func(r *rig) int {
+		n := 0
+		for _, c := range r.f.Calls() {
+			if c.Method == "GET" && c.Path == "/v1/sprites" {
+				n++
+			}
+		}
+		return n
+	}
+	cases := []struct {
+		name     string
+		sprite   string // the Sprite's name; "" adds none
+		listedAs string // the spelling the listing shows; "" leaves it
+		wantErr  string // "" means deleteAny returns nil
+		noList   bool
+	}{
+		// row a keeps NamePrefix as written: Client.ListSprites (sprites/client.go) drops a listed
+		// name whose prefix is in another case, so only the part after the prefix can differ here
+		{"a: listed upper-cased", NamePrefix + "t1-a b", NamePrefix + strings.ToUpper("t1-a b"), "still listed", false},
+		{"b: non-ASCII, listed decomposed", NamePrefix + "t1-caf" + string(rune(0x00e9)),
+			NamePrefix + "t1-cafe" + string(rune(0x0301)), "non-ASCII name", true},
+		{"c: really gone", "", "", "", false},
+		{"d: listed under the same spelling", NamePrefix + "t1-a;b", "", "still listed", false},
+		// the edges of the byte check: 0x7f is ASCII, so its 404 is confirmed by the list; a lone
+		// 0x80 byte and U+0080 are not ASCII, so theirs never is
+		{"e: DEL is ASCII", NamePrefix + "t1-a\x7f", "", "still listed", false},
+		{"f: a lone 0x80 byte", NamePrefix + "t1-a\x80", "", "non-ASCII name", true},
+		{"g: U+0080", NamePrefix + "t1-a" + string(rune(0x80)), "", "non-ASCII name", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			name := tc.sprite
+			if name == "" {
+				name = NamePrefix + "t1-a,b"
+			} else {
+				r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+				if tc.listedAs != "" {
+					r.f.ListAs(name, tc.listedAs)
+				}
+			}
+			r.f.Behave("delete-404-keep")
+			before := lists(r)
+			err := deleteAny(ctx, r.c, name)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("deleteAny(%q) = %v, want nil", name, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("deleteAny(%q) = %v, want an error naming it and saying %q", name, err, tc.wantErr)
+			}
+			if tc.noList && lists(r) != before {
+				t.Fatalf("%d list calls, want none", lists(r)-before)
+			}
+		})
+	}
+}
+
+func TestDeleteAnyConfirmsAFallback404(t *testing.T) {
+	const name = NamePrefix + "t1-a b"
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		run  func(t *testing.T, r *rig)
+	}{
+		{"404 but still listed", func(t *testing.T, r *rig) {
+			odd := []string{
+				NamePrefix + "t1-a b",
+				NamePrefix + "t1-a;b",
+				NamePrefix + "t1-a%b",
+				NamePrefix + "t1-a?b",
+				NamePrefix + "t1-a#b",
+				NamePrefix + "t1-caf" + string(rune(0x00e9)),
+				NamePrefix + "t1-A_B",
+			}
+			for _, n := range odd {
+				r.f.AddSprite(n, r.f.Org(), r.clock.Now())
+				r.f.Behave("delete-404-keep")
+				err := deleteAny(ctx, r.c, n)
+				if err == nil || !strings.Contains(err.Error(), n) {
+					t.Fatalf("deleteAny(%q) = %v, want an error naming it", n, err)
+				}
+				if r.f.Status(n) == "" {
+					t.Fatalf("%q is gone, the fake should have kept it", n)
+				}
+				if err := deleteAny(ctx, r.c, n); err != nil {
+					t.Fatalf("second deleteAny(%q) = %v, want nil", n, err)
+				}
+				if st := r.f.Status(n); st != "" {
+					t.Fatalf("%q is still live (status %q)", n, st)
+				}
+			}
+		}},
+		{"the list asks for the whole org (listKit filters the kit prefix in any case)", func(t *testing.T, r *rig) {
+			r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+			r.f.Behave("delete-404-keep")
+			if err := deleteAny(ctx, r.c, name); err == nil {
+				t.Fatal("deleteAny = nil, want an error")
+			}
+			var lists []string
+			for _, c := range r.f.Calls() {
+				if c.Method == "GET" && c.Path == "/v1/sprites" {
+					lists = append(lists, c.RawQuery)
+				}
+			}
+			if len(lists) != 1 {
+				t.Fatalf("%d list calls, want 1: %v", len(lists), lists)
+			}
+			q, err := url.ParseQuery(lists[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := q["prefix"]; len(got) != 1 || got[0] != "" {
+				t.Fatalf("list prefix = %q, want exactly one empty prefix", got)
+			}
+		}},
+		{"real 404", func(t *testing.T, r *rig) {
+			if err := deleteAny(ctx, r.c, name); err != nil {
+				t.Fatalf("deleteAny = %v, want nil", err)
+			}
+		}},
+		{"404 and a prefix neighbour", func(t *testing.T, r *rig) {
+			r.f.AddSprite(name+"c", r.f.Org(), r.clock.Now())
+			if err := deleteAny(ctx, r.c, name); err != nil {
+				t.Fatalf("deleteAny = %v, want nil (a prefix neighbour is not the name)", err)
+			}
+			if r.f.Status(name+"c") == "" {
+				t.Fatal("the neighbour was deleted")
+			}
+		}},
+		{"404 for a name outside the kit prefix", func(t *testing.T, r *rig) {
+			const other = "other-a b"
+			r.f.AddSprite(other, r.f.Org(), r.clock.Now())
+			r.f.Behave("delete-404-keep")
+			if err := deleteAny(ctx, r.c, other); err == nil {
+				t.Fatal("deleteAny = nil, want an error: the 404 cannot be confirmed")
+			}
+			if r.f.Status(other) == "" {
+				t.Fatal("the Sprite is gone, it should still be live")
+			}
+			for _, c := range r.f.Calls() {
+				if c.Method == "GET" && c.Path == "/v1/sprites" {
+					t.Fatalf("a list was sent: %+v", c)
+				}
+			}
+		}},
+		{"404 and the list fails", func(t *testing.T, r *rig) {
+			r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+			r.f.BehaveN("delete-404-keep", 1)
+			r.f.BehaveN("list-500", 1)
+			if err := deleteAny(ctx, r.c, name); err == nil {
+				t.Fatal("deleteAny = nil, want an error: the 404 could not be confirmed")
+			}
+			if r.f.Status(name) == "" {
+				t.Fatal("the Sprite is gone, it should still be live")
+			}
+		}},
+		{"2xx sends no list", func(t *testing.T, r *rig) {
+			r.f.AddSprite(name, r.f.Org(), r.clock.Now())
+			if err := deleteAny(ctx, r.c, name); err != nil {
+				t.Fatalf("deleteAny = %v, want nil", err)
+			}
+			if st := r.f.Status(name); st != "" {
+				t.Fatalf("the Sprite is still live (status %q)", st)
+			}
+			afterDelete := false
+			for _, c := range r.f.Calls() {
+				if c.Method == "DELETE" {
+					afterDelete = true
+					continue
+				}
+				if afterDelete && c.Method == "GET" && c.Path == "/v1/sprites" {
+					t.Fatalf("a list was sent after the 2xx delete: %+v", c)
+				}
+			}
+			if !afterDelete {
+				t.Fatal("no DELETE was recorded")
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.run(t, newRig(t, nil)) })
+	}
+}
+
+func TestGuardedRawDeleteRefused(t *testing.T) {
+	r := newRig(t, nil)
+	var code int
+	var before, after int
+	rep := r.runner(quick(1, gRO, time.Minute, func(ctx context.Context, e *Env) Outcome {
+		before = len(r.f.Calls())
+		code, _ = e.API.RawDeleteSprite(ctx, e.Sprite)
+		after = len(r.f.Calls())
+		return fine(ctx, e)
+	})).Run(context.Background())
+	if code != 0 || after != before {
+		t.Fatalf("guarded RawDeleteSprite answered %d and sent %d request(s), want 0 and none", code, after-before)
+	}
+	if rep.Exit != ExitProbe {
+		t.Fatalf("exit %d, want %d: the refusal fails the probe", rep.Exit, ExitProbe)
+	}
+	if got := r.f.Live(); len(got) != 0 {
+		t.Fatalf("Sprites left: %v", got)
 	}
 }
 
@@ -117,8 +352,79 @@ func TestRunnerRefusesASecondLiveSprite(t *testing.T) {
 	if r.creates() != 1 {
 		t.Fatalf("%d creates reached the server, want 1", r.creates())
 	}
-	if rep.Exit != ExitOK {
-		t.Fatalf("exit %d", rep.Exit)
+	if rep.Exit != ExitProbe {
+		t.Fatalf("exit %d, want %d: the refused raw create fails the probe", rep.Exit, ExitProbe)
+	}
+}
+
+func TestRunnerRefusesARawCreateInAnyMethodCase(t *testing.T) {
+	r := newRig(t, nil)
+	codes := map[string]int{}
+	r.runner(quick(1, gRO, time.Minute, func(ctx context.Context, e *Env) Outcome {
+		for _, m := range []string{"post", "Post", "POST"} {
+			for _, p := range []string{"/v1/sprites", "/v1/sprites/"} {
+				codes[m+" "+p], _ = e.API.Raw(ctx, m, p, nil, map[string]string{"name": e.NextName()})
+			}
+		}
+		return fine(ctx, e)
+	})).Run(context.Background())
+	for k, c := range codes {
+		if c != 0 {
+			t.Errorf("raw create %q was sent: %d", k, c)
+		}
+	}
+	if r.creates() != 1 {
+		t.Fatalf("%d creates reached the server, want 1", r.creates())
+	}
+}
+
+func TestGuardedRawRefusesCreateSpellings(t *testing.T) {
+	r := newRig(t, nil)
+	refused := []struct{ method, path string }{
+		{"POST", "/v1/sprites"},
+		{"POST", "/v1/sprites/"},
+		{"post", "/v1/sprites"},
+		{"Post", "/v1/sprites"},
+		{"POST", "/v1//sprites"},
+		{"POST", "//v1/sprites"},
+		{"POST", "/v1/./sprites"},
+		{"POST", "/v1/sprites/."},
+		{"POST", "/v1/Sprites"},
+		{"POST", "/v1/SPRITES"},
+		{"post", "/v1//Sprites/"},
+	}
+	var failures []string
+	rep := r.runner(quick(1, gRO, time.Minute, func(ctx context.Context, e *Env) Outcome {
+		for _, c := range refused {
+			before := len(r.f.Calls())
+			code, _ := e.API.Raw(ctx, c.method, c.path, nil, map[string]string{"name": e.NextName()})
+			if code != 0 || len(r.f.Calls()) != before {
+				failures = append(failures, fmt.Sprintf("%s %s: code %d, %d request(s) reached the fake", c.method, c.path, code, len(r.f.Calls())-before))
+			}
+		}
+		for _, c := range []struct {
+			method, path string
+			body         any
+		}{
+			{"GET", "/v1/sprites", nil},
+			{"POST", "/v1/sprites/" + e.Sprite + "/policy/resources", map[string]any{"memory": map[string]any{"limit_mb": 1024, "autoscale": false}}},
+		} {
+			before := len(r.f.Calls())
+			e.API.Raw(ctx, c.method, c.path, nil, c.body)
+			if len(r.f.Calls()) != before+1 {
+				failures = append(failures, fmt.Sprintf("%s %s: must reach the fake, calls %d -> %d", c.method, c.path, before, len(r.f.Calls())))
+			}
+		}
+		return fine(ctx, e)
+	})).Run(context.Background())
+	for _, f := range failures {
+		t.Errorf("guarded raw: %s", f)
+	}
+	if r.creates() != 1 {
+		t.Fatalf("%d creates reached the server, want 1", r.creates())
+	}
+	if rep.Exit != ExitProbe {
+		t.Fatalf("exit %d, want %d: the refused creates fail the probe", rep.Exit, ExitProbe)
 	}
 }
 
