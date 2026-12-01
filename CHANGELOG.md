@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-01
+
 ### Added
 
 - Local pools can run their commands in a docker container (OrbStack on a Mac).
@@ -100,6 +102,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default everywhere. Without it the load is now refused with exit 78 and the usual message (plus
   the cleanup line for `sweep`, `doctor --remote` and a host with leftovers). The built-in `ssh`,
   `runpod` and `sprites` tables stay refused on macOS whatever the flag says.
+
+### Known issues
+
+- macOS builds still refuse the built-in remote providers (`ssh`, `runpod` and `sprites`, exit
+  78); only exec plugins run there (behind `[host] experimental_remote = true` since 0.1.6).
+  macOS as a client to the built-in remote providers
+  ([#4](https://github.com/Exploded-views/bitc/issues/4)) is planned for a later release.
+- On macOS, bitc never removes the private plugin copies under `<state>/plugins/<type>/bin/`, so
+  a copy of each plugin version bitc has run stays there until you delete it. A bitc that is
+  already running when its binary is replaced in place starts the new binary as its plugin shim;
+  restart long-running bitc processes after an upgrade.
+- Sprites jobs stay refused (exit 78) in this release; the egress policy is now correct, and
+  enabling Sprites jobs is tracked in [#6](https://github.com/Exploded-views/bitc/issues/6).
 
 ## [0.1.5] - 2026-11-16
 
