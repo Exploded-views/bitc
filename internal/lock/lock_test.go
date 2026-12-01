@@ -314,3 +314,51 @@ func TestTryLockSharedSharesAndExcludesExclusive(t *testing.T) {
 		t.Fatal("an exclusive lock beside shared holders")
 	}
 }
+
+// TryHoldExisting takes the lock of a file that is there and keeps it until Close; it never
+// creates the file, and it never takes a lock someone else holds.
+func TestTryHoldExisting(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "gone.json")
+	if f, s, err := TryHoldExisting(missing); f != nil || s != StateFree || err != nil {
+		t.Fatalf("a missing file: %v %v %v", f, s, err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("TryHoldExisting created the file")
+	}
+	p := filepath.Join(dir, "t.json")
+	if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if ok, _ := other.TryLock(); !ok {
+		t.Fatal("cannot lock")
+	}
+	if f, s, err := TryHoldExisting(p); f != nil || s != StateHeld || err != nil {
+		t.Fatalf("a held lock: %v %v %v", f, s, err)
+	}
+	if err := other.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	f, s, err := TryHoldExisting(p)
+	if f == nil || s != StateFree || err != nil {
+		t.Fatalf("a free lock: %v %v %v", f, s, err)
+	}
+	if ok, _ := other.TryLock(); ok {
+		t.Fatal("the lock is not held while the file is open")
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := other.TryLock(); !ok {
+		t.Fatal("Close did not release the lock")
+	}
+	// anything else (a directory cannot be opened for writing) is unknown, with the error
+	if f, s, err := TryHoldExisting(dir); f != nil || s != StateUnknown || err == nil {
+		t.Fatalf("a directory: %v %v %v", f, s, err)
+	}
+}
