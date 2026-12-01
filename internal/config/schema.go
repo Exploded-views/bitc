@@ -84,6 +84,7 @@ type groupSchema struct {
 type prioritySchema struct {
 	HighCwdContains []string `toml:"high_cwd_contains" bitc:"host,default=[]"`
 	HighCwd         []string `toml:"high_cwd" bitc:"host,default=[]"`
+	Aging           *string  `toml:"aging" bitc:"host,default=5m"`
 }
 
 type detachSchema struct {

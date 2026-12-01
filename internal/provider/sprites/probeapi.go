@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 
@@ -24,14 +25,53 @@ type OrgInfo struct {
 	Raw  json.RawMessage
 }
 
+var rawSegRE = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// rawPathOK reports whether p is /v1/ followed by non-empty segments of plain characters, none of
+// them "." or "..".
+func rawPathOK(p string) bool {
+	if !strings.HasPrefix(p, "/v1/") || strings.Contains(p, "..") {
+		return false
+	}
+	for _, s := range strings.Split(p[1:], "/") {
+		if s == "." || s == ".." || !rawSegRE.MatchString(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // Raw sends one bounded JSON request to a /v1/ path and returns the status (0 for no answer, and
-// for a path outside /v1/ or with a dot-dot) and the body. It is the probe kit's way to try an
-// endpoint or a body the typed methods do not know.
-func (c *Client) Raw(ctx context.Context, method, path string, q url.Values, body any) (int, []byte) {
-	if !strings.HasPrefix(path, "/v1/") || strings.Contains(path, "..") || strings.ContainsAny(path, "?#") {
+// for a path that is not /v1/ followed by non-empty segments of letters, digits, '.', '_', '~' and
+// '-', none of them . or ..) and the body. It is the probe kit's way to try an endpoint or a body
+// the typed methods do not know. It never changes a network policy: any method other than GET and
+// HEAD (in any case) on a path that, lowercased and cleaned of //, /./ and a trailing /., contains
+// /policy/network answers 0 and sends nothing. setNetwork is the only way to write one, so a
+// policy cannot be set or reset without its final deny and its exact read-back (issue #6).
+func (c *Client) Raw(ctx context.Context, method, p string, q url.Values, body any) (int, []byte) {
+	if !rawPathOK(p) {
 		return 0, nil
 	}
-	return c.do(ctx, method, path, q, body)
+	switch strings.ToUpper(method) {
+	case "GET", "HEAD":
+	default:
+		if strings.Contains(strings.ToLower(path.Clean(p)), "/policy/network") {
+			return 0, nil
+		}
+	}
+	return c.do(ctx, method, p, q, body)
+}
+
+// RawDeleteSprite sends DELETE /v1/sprites/<name>, for a name the typed DeleteSprite refuses (the
+// server may still have accepted it). The name goes out escaped once with url.PathEscape, as one
+// path segment, so ";" and "," are escaped too and a server cannot read a path parameter out of
+// it. It does not use the raw request. It answers 0 and sends nothing for an empty name, ".", ".."
+// or a name containing "/" (a "/" would split the segment).
+func (c *Client) RawDeleteSprite(ctx context.Context, name string) (int, []byte) {
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+		return 0, nil
+	}
+	return c.doEsc(ctx, "DELETE", "/v1/sprites/"+name, "/v1/sprites/"+url.PathEscape(name), nil, nil)
 }
 
 // Organization reads GET /v1/organization.

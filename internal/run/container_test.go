@@ -22,12 +22,6 @@ import (
 	"github.com/Exploded-views/bitc/internal/state"
 )
 
-func TestMain(m *testing.M) {
-	code := m.Run()
-	harness.CleanupFakeDocker()
-	os.Exit(code)
-}
-
 // fakeDocker installs the fake docker in a new dir and returns its path, the env a call needs
 // and the dir its containers are recorded in.
 func fakeDocker(t *testing.T) (path string, env []string, stateDir string) {

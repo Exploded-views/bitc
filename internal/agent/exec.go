@@ -214,6 +214,26 @@ func identity(pid int) string {
 	return fmt.Sprintf("%d %s\n", pid, s)
 }
 
+// writeAgentPID records this process's identity in dir/agent.pid.
+func writeAgentPID(dir string) error {
+	f, err := os.CreateTemp(dir, ".agent.pid.*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.WriteString(identity(os.Getpid()))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(dir, "agent.pid"))
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
 // recordedAlive reports whether the process named in file (inside dir) is still that process.
 func recordedAlive(dir, file string) (pid int, alive bool) {
 	b, err := os.ReadFile(filepath.Join(dir, file))
@@ -237,8 +257,18 @@ func agentAlive(root, job string) bool {
 	return alive
 }
 
+// pidRecorded reports whether agent.pid holds a complete "<pid> <start>" identity; an empty or
+// partly written file counts as not yet recorded.
 func pidRecorded(root, job string) bool {
-	_, err := os.Stat(filepath.Join(root, job, "agent.pid"))
+	b, err := os.ReadFile(filepath.Join(root, job, "agent.pid"))
+	if err != nil {
+		return false
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return false
+	}
+	_, err = strconv.Atoi(f[0])
 	return err == nil
 }
 

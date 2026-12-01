@@ -141,7 +141,7 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 		return 75
 	}
 	if s.Port == -1 { // only the agent that owns the job names itself: a second boot must not overwrite it
-		_ = os.WriteFile(filepath.Join(res.Dir, "agent.pid"), []byte(identity(os.Getpid())), 0o600)
+		_ = writeAgentPID(res.Dir)
 	}
 	_ = res.WriteState("setup", nil)
 	// fail reports a setup failure with its class (spec 8.4 steps 4-5, 15.9): repo only for a
