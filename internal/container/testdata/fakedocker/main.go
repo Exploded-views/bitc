@@ -113,6 +113,26 @@ func writeRec(r record) {
 	_ = os.Rename(tmp, recPath(r.Name))
 }
 
+// holdRecord is a test aid, off unless FAKE_DOCKER_RECORD_AFTER=<dir> is set: the record that says
+// the command has started (its Pgid) is not written until the file <dir>/<container name> or
+// <dir>/all exists.
+// A real daemon can report a container running only after its command started, so a command can
+// run before the fake's record says so; this makes that order certain instead of a race.
+func holdRecord(name string) {
+	d := os.Getenv("FAKE_DOCKER_RECORD_AFTER")
+	if d == "" {
+		return
+	}
+	for {
+		for _, g := range []string{name, "all"} {
+			if _, err := os.Stat(filepath.Join(d, g)); err == nil {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func readRec(name string) (record, bool) {
 	var r record
 	b, err := os.ReadFile(recPath(name))
@@ -238,6 +258,7 @@ func run(args []string) int {
 		return 127
 	}
 	rec.Pgid = cmd.Process.Pid
+	holdRecord(name)
 	writeRec(rec)
 	if sigs != nil {
 		exit.Go(func() {
