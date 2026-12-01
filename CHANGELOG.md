@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `[providers.runpod] pod_env = { NAME = "value" }` adds host-set variables to the RunPod pod's
+  environment at create. Host file only (a repository file that sets it is refused), at most 16
+  entries; names match `^[A-Z][A-Z0-9_]{0,63}$` and may not be `PATH`, `HOME`, `SHELL`, `USER`,
+  `PUBLIC_KEY`, `JUPYTER_PASSWORD`, `WGETRC`, `XDG_CONFIG_HOME`, `IFS`, `SYSTEM_WGETRC`,
+  `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSLKEYLOGFILE`, `GLIBC_TUNABLES`, `HOSTALIASES`,
+  `RES_OPTIONS`, `TMPDIR`, `ENV`, `BASH_ENV`, `LOCALDOMAIN` or `PS4`, start with `BITC_`,
+  `RUNPOD_`, `LD_`, `SSH_`, `SSL_`, `GIT_`, `GO`, `CGO_`, `CURL_` or `MALLOC_`, or end with
+  `_PROXY`; values are at most 256 bytes, with no control character and no `{{`. A value under a
+  name containing `TOKEN`, `KEY`, `SECRET`, `PASS`, `AUTH` or `CRED` joins the run's redaction
+  list from 8 bytes; any other value joins only at 16 bytes or more and when it does not start
+  with `/`. Shorter values stay out so flags and counts such as `TOKENIZERS_PARALLELISM=false`
+  are not rewritten in every history line. The ownership tag and the other `BITC_` keys cannot be set, the job does not
+  receive the entries, and `bitc config explain` shows the names with `<redacted>`
+  ([#47](https://github.com/Exploded-views/bitc/issues/47)).
 - A runbook and example script for sampling `bitc status --json` on a timer, with daily files and a retention bound ([#43](https://github.com/Exploded-views/bitc/issues/43)).
 - A host key `priority.aging` (default `5m`; `0s` turns aging off). A normal caller that has waited this long queues with the high tickets by arrival time instead of behind all of them ([#56](https://github.com/Exploded-views/bitc/issues/56)).
 - `bitc status --json` marks a normal waiter that has waited `priority.aging` with `"aged": true` (absent otherwise; `class` stays `normal`), and the text view shows its class as `normal (aged)` ([#106](https://github.com/Exploded-views/bitc/pull/106)).
