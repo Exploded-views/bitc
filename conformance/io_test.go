@@ -65,16 +65,38 @@ func TestIO1_AboveTheMaxWaitsAndStarvesWithTheIOReason(t *testing.T) {
 func TestIO2_WaitsHoldingNothingThenAdmitsWhenPressureFalls(t *testing.T) {
 	h := harness.New(t)
 	root := ioHost(t, h, "30.00")
-	w := h.Start("run", "lint", "--", "true")
+	ran := filepath.Join(h.Root, "ran")
+	w := h.Start("run", "lint", "--", "sh", "-c", "echo ran > "+ran)
 	h.Until(func() bool { return len(tickets(h, "lint")) == 1 }, 10*time.Second)
-	time.Sleep(600 * time.Millisecond)
-	if w.Exited() || lockHeld(filepath.Join(h.State, "pools", "lint", "slot.1.lock")) {
-		t.Fatal("a pressure waiter was admitted or holds a slot")
+	// by state, not by time: nothing running, no slot held, and the command never started
+	if n := runningTickets(h, "lint"); n != 0 || w.Exited() || lockHeld(filepath.Join(h.State, "pools", "lint", "slot.1.lock")) {
+		t.Fatalf("a pressure waiter was admitted or holds a slot (running tickets %d)", n)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the command started under pressure")
 	}
 	setIO(h, root, "1.00")
 	if r := w.Wait(); r.Code != 0 {
 		t.Fatalf("%+v", r)
 	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("the command never ran after the pressure fell: %v", err)
+	}
+}
+
+// runningTickets counts a pool's tickets whose state is running.
+func runningTickets(h *harness.H, pool string) int {
+	n := 0
+	for _, name := range tickets(h, pool) {
+		var t struct {
+			State string `json:"state"`
+		}
+		b, err := os.ReadFile(filepath.Join(h.State, "pools", pool, "tickets", name))
+		if err == nil && json.Unmarshal(b, &t) == nil && t.State == "running" {
+			n++
+		}
+	}
+	return n
 }
 
 // IO3 checks that repeated IO refusals do not cost a waiter its place: lint has one slot, so the
@@ -84,13 +106,18 @@ func TestIO3_RefusedWaitersKeepTheirQueuePosition(t *testing.T) {
 	h := harness.New(t)
 	root := ioHost(t, h, "30.00")
 	order := filepath.Join(h.Root, "start-order")
-	first := h.Start("run", "--name", "first", "lint", "--", "sh", "-c", "echo first >> "+order+"; sleep 1")
+	first := h.Start("run", "--name", "first", "lint", "--", "sh", "-c", "echo first >> "+order)
 	h.Until(func() bool { return len(tickets(h, "lint")) == 1 }, 10*time.Second)
 	second := h.Start("run", "--name", "second", "lint", "--", "sh", "-c", "echo second >> "+order)
 	h.Until(func() bool { return len(tickets(h, "lint")) == 2 }, 10*time.Second)
-	time.Sleep(600 * time.Millisecond) // both are refused at least once
-	if first.Exited() || second.Exited() {
-		t.Fatal("a waiter was admitted under pressure")
+	// by state, not by time: no ticket running, no slot held, and no command has started (each
+	// writes the order file first thing, so a gate that ignored the pressure leaves it behind)
+	if n := runningTickets(h, "lint"); n != 0 || first.Exited() || second.Exited() ||
+		lockHeld(filepath.Join(h.State, "pools", "lint", "slot.1.lock")) {
+		t.Fatalf("a waiter was admitted under pressure (running tickets %d)", n)
+	}
+	if _, err := os.Stat(order); err == nil {
+		t.Fatal("a command started under pressure")
 	}
 	setIO(h, root, "0.00")
 	if r := first.Wait(); r.Code != 0 {

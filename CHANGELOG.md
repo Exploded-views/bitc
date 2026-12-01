@@ -16,7 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pressure: 35.50% full avg60, max 20%)`. Where the kernel has no PSI the check is skipped with a
   warning (and a `bitc doctor` warning), never an error. `bitc status` shows the pressure beside
   `MemAvailable`, and `bitc status --json` gains an optional `io_pressure` object. On macOS the key
-  is a config error (exit 78), like a pool's `memory`
+  is a config error (exit 78), like a pool's `memory`. `bitc config explain` prints
+  `host.io_pressure_max` (`unset` when it is not set)
   ([#10](https://github.com/Exploded-views/bitc/issues/10)).
 
 ## [0.1.6] - 2026-12-01

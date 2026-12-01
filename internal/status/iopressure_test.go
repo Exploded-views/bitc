@@ -82,6 +82,26 @@ func TestStatusShowsAPoolOverriddenToZeroAsOff(t *testing.T) {
 	}
 }
 
+// The per-pool list follows the pool filter; the host line stays.
+func TestStatusIOPressurePoolListHonoursTheOnlyFilter(t *testing.T) {
+	e, l := ioStatusEnv(t, statusPSI)
+	zero := 0.0
+	e.Pools["free"] = &config.Pool{Name: "free", Slots: 1, IOPressureMax: &zero}
+	r := Snapshot(e, l, []string{"lint"})
+	if r.IOPressure == nil || r.IOPressure.Max != 20 || len(r.IOPressure.Pools) != 0 {
+		t.Fatalf("%+v", r.IOPressure)
+	}
+	r = Snapshot(e, l, []string{"heavy"})
+	if len(r.IOPressure.Pools) != 1 || r.IOPressure.Pools["heavy"] != 7.5 {
+		t.Fatalf("%+v", r.IOPressure)
+	}
+	var out bytes.Buffer
+	r.Text(&out)
+	if !strings.Contains(out.String(), "), max 20%, heavy 7.5%\n") || strings.Contains(out.String(), "free off") {
+		t.Fatalf("status text:\n%s", out.String())
+	}
+}
+
 func TestStatusIOPressureJSONIsAdditive(t *testing.T) {
 	e, l := ioStatusEnv(t, statusPSI)
 	b, err := json.Marshal(Snapshot(e, l, nil))
@@ -163,7 +183,7 @@ func TestDoctorWarnsWhenPSIIsMissing(t *testing.T) {
 		e, l := ioStatusEnv(t, psi)
 		e.Test.AccountingDir = t.TempDir()
 		var out bytes.Buffer
-		failed := Doctor(e, l, &out)
+		Doctor(e, l, &out)
 		want := "warn io pressure: cannot read "
 		i := strings.Index(out.String(), want)
 		if i < 0 {
@@ -176,7 +196,6 @@ func TestDoctorWarnsWhenPSIIsMissing(t *testing.T) {
 		if strings.Contains(out.String(), "fail io pressure") {
 			t.Fatalf("%s: a failure:\n%s", name, out.String())
 		}
-		_ = failed
 	}
 }
 

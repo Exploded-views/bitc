@@ -58,13 +58,13 @@ admission figure, not a heap size and not a limit on the command.
 
 `io_pressure_max` holds a caller back while the host is stalled on disk. It is a percentage from 0
 to 100 of the `full avg60` figure in `/proc/pressure/io` (`full` is the share of time in which all
-non-idle tasks were stalled on IO at once; `avg60` is a 60 second moving average of it), and it is checked for any pool that has a max, with or
-without `memory`. Set it under `[host]` for every pool, or in a pool (which overrides the host;
-`0` turns it off). While the pressure is above the max, callers wait in their usual FIFO order and
-hold nothing; when the wait ends the run exits 75 with `STARVED <pool> (io pressure: 35.50% full
-avg60, max 20%)`. A pressure exactly at the max admits. Where the kernel has no `/proc/pressure/io`
-the check is skipped with one warning per call, and `bitc doctor` warns. Linux only: on macOS the
-key is a config error.
+non-idle tasks were stalled on IO at once; `avg60` is a 60 second moving average of it), and it
+is checked for any pool that has a max, with or without `memory`. Set it under `[host]` for every
+pool, or in a pool (which overrides the host; `0` turns it off). While the pressure is above the
+max, callers wait in their usual FIFO order and hold nothing; when the wait ends the run exits 75
+with `STARVED <pool> (io pressure: 35.50% full avg60, max 20%)`. A pressure exactly at the max
+admits. Where the kernel has no `/proc/pressure/io` the check is skipped with one warning per
+call, and `bitc doctor` warns. Linux only: on macOS the key is a config error.
 
 The figure is the whole host's, also inside a container: `/proc/pressure/io` is read and the
 per-cgroup `io.pressure` file is not. This differs from the memory floor, which uses the smaller of

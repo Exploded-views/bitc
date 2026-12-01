@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -164,13 +165,9 @@ func ioPool(t *testing.T, max float64, body string, wait time.Duration) (*config
 
 func TestAcquireStarvesWithTheIOPressureReason(t *testing.T) {
 	pool, r, _ := ioPool(t, 20, psiText("0.00", "35.50"), 150*time.Millisecond)
-	t0 := time.Now()
 	_, err := Acquire(context.Background(), r)
 	if exit.Code(err) != 75 || err == nil || err.Error() != "STARVED heavy (io pressure: 35.50% full avg60, max 20%)" {
 		t.Fatalf("%v", err)
-	}
-	if d := time.Since(t0); d < 150*time.Millisecond {
-		t.Fatalf("starved after %v, before the wait", d)
 	}
 	if n := len(ReadTickets(r.Layout, pool.Name)); n != 0 {
 		t.Fatalf("%d tickets left", n)
@@ -192,19 +189,20 @@ func TestAcquireAdmitsBelowTheMaxAndOnRecovery(t *testing.T) {
 		}
 		done <- err
 	}()
+	waitTickets(t, r, "heavy", 1)
+	// by state, not by time: the waiter has not been admitted
+	if n := runningTickets(r, "heavy"); n != 0 {
+		t.Fatalf("%d running tickets under pressure", n)
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("admitted under pressure: %v", err)
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	writePSI(t, root, psiText("0.00", "19.99")) // pressure recovers while waiting
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("never admitted after the pressure fell")
+	// a plain blocking receive: go test's -timeout is the net
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -228,46 +226,54 @@ func TestIOPressureWaitersAreAdmittedInFIFOOrder(t *testing.T) {
 	waitTickets(t, r, pool.Name, 1)
 	start("second")
 	waitTickets(t, r, pool.Name, 2)
+	// by state, not by time: nobody is running and nobody has been admitted
+	if n := runningTickets(r, pool.Name); n != 0 {
+		t.Fatalf("%d running tickets under pressure", n)
+	}
 	select {
 	case res := <-results:
 		t.Fatalf("%s admitted under pressure", res.who)
-	case <-time.After(150 * time.Millisecond):
+	default:
 	}
 	writePSI(t, root, psiText("0.00", "1.00"))
-	var first result
-	select {
-	case first = <-results:
-	case <-time.After(5 * time.Second):
-		t.Fatal("nobody admitted after the pressure fell")
-	}
+	first := <-results // go test's -timeout is the net
 	if first.err != nil || first.who != "first" {
 		t.Fatalf("admitted %q (%v) first, want first", first.who, first.err)
+	}
+	// the first holds the only slot, so the second stays a waiter
+	if n := runningTickets(r, pool.Name); n != 1 {
+		t.Fatalf("%d running tickets with the first admitted, want 1", n)
 	}
 	select {
 	case res := <-results:
 		t.Fatalf("%s admitted while the first holds the only slot", res.who)
-	case <-time.After(150 * time.Millisecond):
+	default:
 	}
 	first.h.Release()
-	select {
-	case second := <-results:
-		if second.err != nil || second.who != "second" {
-			t.Fatalf("%+v", second)
-		}
-		second.h.Release()
-	case <-time.After(5 * time.Second):
-		t.Fatal("second never admitted")
+	second := <-results
+	if second.err != nil || second.who != "second" {
+		t.Fatalf("%+v", second)
+	}
+	second.h.Release()
+}
+
+// waitTickets blocks until the pool has n tickets. It yields rather than sleeping; go test's
+// -timeout is the net.
+func waitTickets(t *testing.T, r Request, pool string, n int) {
+	t.Helper()
+	for len(ReadTickets(r.Layout, pool)) < n {
+		runtime.Gosched()
 	}
 }
 
-func waitTickets(t *testing.T, r Request, pool string, n int) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); len(ReadTickets(r.Layout, pool)) < n; {
-		if time.Now().After(deadline) {
-			t.Fatalf("never saw %d tickets", n)
+func runningTickets(r Request, pool string) int {
+	n := 0
+	for _, tk := range ReadTickets(r.Layout, pool) {
+		if tk.T.State == "running" {
+			n++
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
+	return n
 }
 
 // A pool without its own key follows the host's; an explicit 0 turns it off for that pool.

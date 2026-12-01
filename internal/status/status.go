@@ -223,7 +223,7 @@ func snapshotAt(e *config.Effective, l state.Layout, only []string, now time.Tim
 		avail, ok, src := admit.ReadMemory(root)
 		r.Memory.AvailableMiB, r.Memory.Readable, r.Memory.Source = avail>>20, ok, src
 	}
-	r.IOPressure = ioPressure(e, root)
+	r.IOPressure = ioPressure(e, root, only)
 	r.Legacy = redactAll(red, admit.LegacyHolders(e.Compat))
 	if RemoteSection != nil {
 		r.Remote = RemoteSection(e)
@@ -245,13 +245,21 @@ func ioConfigured(e *config.Effective) bool {
 }
 
 // ioPressure is the report's io_pressure object, nil when no limit is configured.
-func ioPressure(e *config.Effective, root string) *IOPressure {
+// Its per-pool list follows the report's pool filter (only), when there is one.
+func ioPressure(e *config.Effective, root string, only []string) *IOPressure {
 	if !ioConfigured(e) {
 		return nil
 	}
 	full, ok, src := admit.ReadIOPressure(root)
 	io := &IOPressure{FullAvg60: full, Readable: ok, Source: src, Max: e.Host.IOPressureMax}
+	shown := map[string]bool{}
+	for _, n := range only {
+		shown[config.CanonName(n)] = true
+	}
 	for n, p := range e.Pools {
+		if len(shown) > 0 && !shown[n] {
+			continue
+		}
 		if v := p.IOPressureMax; v != nil && *v != e.Host.IOPressureMax {
 			if io.Pools == nil {
 				io.Pools = map[string]float64{}
