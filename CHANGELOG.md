@@ -31,6 +31,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of a create that RunPod refuses. This includes `data_center = ""`, which used to mean
   unset: remove the key instead ([#7](https://github.com/Exploded-views/bitc/issues/7)).
 
+### Fixed
+
+- The container orphan sweep could remove a live run's container. On Linux, bitc reads
+  `/proc/locks` to see whether a run still holds its ticket, and the kernel hands that file out a
+  page at a time, so while other locks come and go one read can miss a held lock. The sweep now
+  removes a container (and a run's cidfile and env file) only while holding the ticket's lock
+  itself, taken without waiting and kept through the removal. `bitc status`, `bitc sweep
+  --dry-run` and the legacy-holder view, which only look, read the lock table again until two
+  reads agree, so a held slot no longer shows as free on one bad read.
+
 ## [0.1.6] - 2026-12-01
 
 ### Added
