@@ -13,7 +13,7 @@ version = 1
 [pools.sandbox]
 slots = 2
 timeout = "30m"
-container = { image = "node:22-bookworm", cpus = 4, memory = "8GiB", mounts = ["/Users/you/.npm:/root/.npm"] }
+container = { image = "node:22-bookworm", cpus = 4, memory = "8GiB", mounts = ["/opt/cache/npm:/root/.npm"] }
 ```
 
 ```console
