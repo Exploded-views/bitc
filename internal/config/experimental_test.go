@@ -101,6 +101,20 @@ func TestSpritesRefusalOnLinux(t *testing.T) {
 	if i, j := strings.Index(err.Error(), SpritesRefusal), strings.Index(err.Error(), ExperimentalRemoteRefusal); i > j {
 		t.Fatalf("order: %v", err)
 	}
+	// The wording: the network policy is correct now, enabling Sprites jobs is still open (#6).
+	for _, want := range []string{
+		"Sprites jobs are refused in this release",
+		"the network policy bitc sets is now correct (it ends in a deny-all rule)",
+		"enabling Sprites jobs is still tracked in https://github.com/Exploded-views/bitc/issues/6",
+		"`bitc sweep` can still clean up Sprites left by 0.1.0",
+	} {
+		if !strings.Contains(SpritesRefusal, want) {
+			t.Errorf("SpritesRefusal lacks %q: %s", want, SpritesRefusal)
+		}
+	}
+	if strings.Contains(SpritesRefusal, "does not restrict egress") {
+		t.Errorf("SpritesRefusal still says the policy leaves egress open: %s", SpritesRefusal)
+	}
 	_, err = newRawFixture(t, "version = 1\n[host]\nexperimental_remote = true\n"+host[len("version = 1\n"):]+"[test]\nallow_sprites = true\n", "").load()
 	if err != nil && strings.Contains(err.Error(), SpritesRefusal) {
 		t.Fatalf("[test] allow_sprites with no sprites table: %v", err)

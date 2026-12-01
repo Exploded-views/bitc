@@ -127,6 +127,15 @@ func dkPidFile(file string) []string {
 	return []string{"sh", "-c", `echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60`, "_", file}
 }
 
+// dkWaitRunning waits until the fake docker's record says container name's command has started.
+// A test that called fd.HoldRecord has the fake hold that record until it is released here, so the
+// command has already run by then: the order a slow record write would produce, made certain.
+func dkWaitRunning(h *harness.H, fd *harness.FakeDocker, name string) {
+	h.T.Helper()
+	fd.ReleaseRecord(name)
+	h.Until(func() bool { return fd.Running(name) }, 20*time.Second)
+}
+
 // dkWaitPid waits for the command to have written its pid.
 func dkWaitPid(h *harness.H, file string) int {
 	h.T.Helper()
@@ -250,11 +259,13 @@ func TestDK3_TimeLimitRemovesTheContainer(t *testing.T) {
 func TestDK4_SignalAndCancelRemoveTheContainer(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	fd.HoldRecord()
 	h.HostConfig(dkPool)
 	// SIGTERM to bitc: 128+15, and the container is removed
 	pidFile := filepath.Join(h.Root, "pid-term")
 	p := h.Start(append([]string{"run", "--name", "t1", "box", "--"}, dkPidFile(pidFile)...)...)
 	pid := dkWaitPid(h, pidFile)
+	dkWaitRunning(h, fd, dkName(t, fd, "t1"))
 	p.Signal(syscall.SIGTERM)
 	if r := p.Wait(); r.Code != 143 {
 		t.Fatalf("%+v", r)
@@ -269,6 +280,7 @@ func TestDK4_SignalAndCancelRemoveTheContainer(t *testing.T) {
 		f := filepath.Join(h.Root, "pid-"+name)
 		p := h.Start(append([]string{"run", "--name", name, "box", "--"}, dkPidFile(f)...)...)
 		dkWaitPid(h, f)
+		dkWaitRunning(h, fd, dkName(t, fd, name))
 		p.Signal(sig)
 		if r := p.Wait(); r.Code != 128+int(sig) {
 			t.Fatalf("%v: %+v", sig, r)
@@ -282,6 +294,7 @@ func TestDK4_SignalAndCancelRemoveTheContainer(t *testing.T) {
 	f := filepath.Join(h.Root, "pid-proxy")
 	p = h.StartWith([]string{"FAKE_DOCKER_PROXY=1"}, append([]string{"run", "--name", "px", "box", "--"}, dkPidFile(f)...)...)
 	pid = dkWaitPid(h, f)
+	dkWaitRunning(h, fd, dkName(t, fd, "px"))
 	p.Signal(syscall.SIGTERM)
 	if r := p.Wait(); r.Code != 143 {
 		t.Fatalf("proxy: %+v", r)
@@ -298,6 +311,7 @@ func TestDK4_SignalAndCancelRemoveTheContainer(t *testing.T) {
 		f := filepath.Join(h.Root, "pid-"+c.name)
 		detached(t, h, append([]string{"--name", c.name, "box", "--"}, dkPidFile(f)...)...)
 		pid := dkWaitPid(h, f)
+		dkWaitRunning(h, fd, dkName(t, fd, c.name))
 		if r := h.Run(c.args...); r.Code != 0 {
 			t.Fatalf("%v: %+v", c.args, r)
 		}
@@ -311,14 +325,18 @@ func TestDK4_SignalAndCancelRemoveTheContainer(t *testing.T) {
 func TestDK5_SigkilledBitcLeavesNoContainer(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	fd.HoldRecord()
 	h.HostConfig(dkPool)
 	pidFile := filepath.Join(h.Root, "pid")
 	p := h.Start(append([]string{"run", "--name", "k1", "box", "--"}, dkPidFile(pidFile)...)...)
 	pid := dkWaitPid(h, pidFile)
 	name := dkName(t, fd, "k1")
-	if !fd.Running(name) {
-		t.Fatal("the container is not running")
+	if fd.Running(name) { // the held record: the command ran first, the order the race produced
+		t.Fatal("the record says running while it is held")
 	}
+	// the gate directory going away (a finished test) ends the hold: the fake then records the run
+	fd.RemoveRecordGates() // the later run is not held either
+	h.Until(func() bool { return fd.Running(name) }, 20*time.Second)
 	envf := dkEnvFilePath(t, fd, "k1")
 	if dkGone(envf) {
 		t.Fatal("the env file is gone while the container runs")
@@ -339,15 +357,15 @@ func TestDK5_SigkilledBitcLeavesNoContainer(t *testing.T) {
 func TestDK6_OrphansAreSweptByLabel(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	fd.HoldRecord()
 	h.HostConfig(dkPool)
 	state := dkHash(h)
 	// the live run goes first: the admission of a container pool sweeps, so orphans planted before it
 	// would be gone before the sweep command ran
 	holder := h.Hold(nil, "--name", "live", "box") // its ticket is locked
 	live := dkName(t, fd, "live")
-	if !fd.Running(live) {
-		t.Fatal("the held run's container is not running")
-	}
+	dkWaitRunning(h, fd, live)
+	fd.ReleaseAllRecords() // the later runs are not held
 	deadTicket := "0-0000000000000000001-deadbeef"
 	h.Write(filepath.Join(h.State, "pools", "box", "tickets", deadTicket+".json"), `{"state":"running"}`, 0o600)
 	labels := func(job, ticket string) map[string]string {
@@ -523,13 +541,13 @@ func TestDK8_RuntimeFailuresAre69(t *testing.T) {
 func TestDK11_SameJobNameRunsHaveTheirOwnContainers(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	fd.HoldRecord()
 	h.HostConfig("[pools.box]\nslots = 3\ncontainer = { image = \"" + dkImage + "\" }\n")
 	fd.Plant("bitc-same", map[string]string{"app": "x"}) // some other container with the job's old name
 	a := h.Hold(nil, "--name", "same", "box")
 	nameA := dkName(t, fd, "same")
-	if !fd.Running(nameA) {
-		t.Fatal("run A's container is not running")
-	}
+	dkWaitRunning(h, fd, nameA)
+	fd.ReleaseAllRecords() // runs B and C are not held; C waits for its own record below
 	// run B, the same --name, ends with its own exit code and leaves A's container alone
 	if r := h.Run("run", "--name", "same", "box", "--", "sh", "-c", "exit 3"); r.Code != 3 {
 		t.Fatalf("B: %+v", r)
@@ -542,6 +560,7 @@ func TestDK11_SameJobNameRunsHaveTheirOwnContainers(t *testing.T) {
 	if len(names) != 3 || names[0] == names[1] || names[1] == names[2] || names[0] == names[2] {
 		t.Fatalf("runs of one job name share a container name: %v", names)
 	}
+	dkWaitRunning(h, fd, names[2])
 	c.Signal(syscall.SIGKILL)
 	if r := c.Wait(); r.Code != 137 {
 		t.Fatalf("C: %+v", r)
@@ -655,11 +674,21 @@ func TestDK13_DockerSeesTheCallersEnvironmentNotThePools(t *testing.T) {
 func TestDK14_TheGuardRemovesWithTheCallersEnvironment(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()
+	// runs after HoldRecord's cleanup (LIFO) and before the temp dir goes: a held test that ends
+	// frees every held fake
+	gate := filepath.Join(h.Root, "record-gates", "all")
+	t.Cleanup(func() {
+		if _, err := os.Stat(gate); err != nil {
+			t.Errorf("the held fakes were not freed at the end of the test: %v", err)
+		}
+	})
+	fd.HoldRecord()
 	h.HostConfig("[pools.box]\ncontainer = { image = \"" + dkImage + "\" }\nenv = { DOCKER_HOST = \"tcp://pool-env\" }\n")
 	pidFile := filepath.Join(h.Root, "pid")
 	p := h.StartWith([]string{"DOCKER_HOST=unix:///caller.sock"}, append([]string{"run", "--name", "g1", "box", "--"}, dkPidFile(pidFile)...)...)
 	dkWaitPid(h, pidFile)
 	name := dkName(t, fd, "g1")
+	dkWaitRunning(h, fd, name)
 	p.Signal(syscall.SIGKILL)
 	if r := p.Wait(); r.Code != 137 {
 		t.Fatalf("%+v", r)

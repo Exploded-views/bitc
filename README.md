@@ -296,8 +296,8 @@ Open issues that make up the roadmap:
   built-in remote providers (exec plugins run on macOS, [#26](https://github.com/Exploded-views/bitc/issues/26))
 - [#10](https://github.com/Exploded-views/bitc/issues/10): IO-pressure admission (`io_pressure_max`)
 
-Planned but not scheduled (macOS as a remote build target, Sprites egress, RunPod placement, the
-remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.md).
+Planned but not scheduled (macOS as a remote build target, enabling Sprites jobs, RunPod placement,
+the remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Known issues
 
@@ -313,9 +313,9 @@ remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.md).
 - The v0.1.0 release predates the `experimental_remote` switch: it rejects the key as unknown
   (exit 78) and runs configured remote providers without it, Sprites included. Configure remote
   providers on 0.1.0 only with the cautions above in mind.
-- Sprites jobs are refused in this release (exit 78, even with `experimental_remote`): its
-  network policy does not restrict egress yet, and a job would receive the forwarded environment
-  and the deploy key. Fix tracked in [#6](https://github.com/Exploded-views/bitc/issues/6). To
+- Sprites jobs are refused in this release (exit 78, even with `experimental_remote`): the
+  network policy bitc sets is now correct (it ends in a deny-all rule), but enabling Sprites jobs
+  is still tracked in [#6](https://github.com/Exploded-views/bitc/issues/6). To
   clean up Sprites left by 0.1.0, keep the `[providers.sprites]` table, set
   `experimental_remote = true` under `[host]` and run `bitc sweep` (the sweep timer keeps
   working): it only lists Sprites, checks their owner tag and deletes this install's.

@@ -36,7 +36,7 @@ infrastructure failure after that point is exit 75.
 | --- | --- | --- |
 | `local` | this machine, in a slot | stable, built in |
 | `runpod` | a RunPod pod created for the job and deleted afterwards | experimental: tested against a fake API and proven live on CPU pods earlier; a live re-proof of the release path is pending |
-| `sprites` | a fresh microVM (Fly Sprite) for every job | jobs **refused in this release** (exit 78, even with `experimental_remote`), see [#6](https://github.com/Exploded-views/bitc/issues/6): its network policy does not restrict egress yet, and a job would receive the forwarded environment and the deploy key. With `experimental_remote`, `bitc sweep` still cleans up Sprites left by 0.1.0 (list, owner check, delete only) |
+| `sprites` | a fresh microVM (Fly Sprite) for every job | jobs **refused in this release** (exit 78, even with `experimental_remote`), see [#6](https://github.com/Exploded-views/bitc/issues/6): the network policy bitc sets is now correct (it ends in a deny-all rule), but enabling Sprites jobs is still tracked there. With `experimental_remote`, `bitc sweep` still cleans up Sprites left by 0.1.0 (list, owner check, delete only) |
 | `ssh` | a Linux machine you own, over ssh | experimental: implemented and tested against fakes and, in maintainer-run tests, a real sshd. Host setup: [ssh-host.md](ssh-host.md) |
 | exec plugin | anything, through an executable `bitc-provider-<type>` pinned by path and sha256 | experimental: [writing-a-provider.md](writing-a-provider.md), [provider-author-guide.md](provider-author-guide.md), [plugin-protocol.md](plugin-protocol.md) |
 
@@ -45,9 +45,12 @@ infrastructure failure after that point is exit 75.
 `pod_env = { NAME = "value" }` in `[providers.runpod]` adds variables to the pod's environment when
 it is created. It is a host-file key: a repository file that sets it is refused (exit 78). Up to 16
 entries; a name is `[A-Z][A-Z0-9_]{0,63}` and may not be `PATH`, `HOME`, `SHELL`, `USER`,
-`PUBLIC_KEY`, `JUPYTER_PASSWORD` or `WGETRC`, start with `BITC_`, `RUNPOD_`, `LD_`, `SSH_`, `SSL_`,
-`GIT_`, `GO`, `CGO_` or `CURL_`, or end with `_PROXY`. A value is at most 256 bytes, on one line,
-without `{{`. The job does not see these variables: they belong to the pod, not to the command.
+`PUBLIC_KEY`, `JUPYTER_PASSWORD`, `WGETRC`, `XDG_CONFIG_HOME`, `IFS`, `SYSTEM_WGETRC`,
+`OPENSSL_CONF`, `OPENSSL_MODULES`, `SSLKEYLOGFILE`, `GLIBC_TUNABLES`, `HOSTALIASES`,
+`RES_OPTIONS`, `TMPDIR`, `ENV`, `BASH_ENV`, `LOCALDOMAIN` or `PS4`, start with `BITC_`,
+`RUNPOD_`, `LD_`, `SSH_`, `SSL_`, `GIT_`, `GO`, `CGO_`, `CURL_` or `MALLOC_`, or end with
+`_PROXY`. A value is at most 256 bytes, with no control character and
+no `{{`. The job does not see these variables: they belong to the pod, not to the command.
 `bitc config explain` shows the names with `<redacted>` values, and an error names the key, never
 the value. [spec.md](spec.md) section 8.7 has the rules.
 

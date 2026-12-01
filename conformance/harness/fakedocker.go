@@ -76,6 +76,39 @@ func (h *H) FakeDocker() *FakeDocker {
 	return f
 }
 
+// HoldRecord makes this fake write a container's "running" record (its Pgid) only after
+// ReleaseRecord(name): the command then always runs before the record says it started. Off by
+// default; call it before starting bitc.
+func (f *FakeDocker) HoldRecord() {
+	dir := filepath.Join(f.h.Root, "record-gates")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.h.T.Fatal(err)
+	}
+	f.h.Env = MergeEnv(f.h.Env, []string{"FAKE_DOCKER_RECORD_AFTER=" + dir})
+	// A test that fails before its release still frees every held fake. No Fatal or Error here.
+	f.h.T.Cleanup(func() { _ = os.WriteFile(filepath.Join(dir, "all"), nil, 0o600) })
+}
+
+// RemoveRecordGates deletes the gate directory of HoldRecord, as the end of a test does: a held
+// fake then stops waiting and writes its record. ReleaseRecord must not be called after it.
+func (f *FakeDocker) RemoveRecordGates() {
+	f.h.T.Helper()
+	if err := os.RemoveAll(filepath.Join(f.h.Root, "record-gates")); err != nil {
+		f.h.T.Fatal(err)
+	}
+}
+
+// ReleaseRecord lets the fake write the running record of the container name (see HoldRecord).
+func (f *FakeDocker) ReleaseRecord(name string) {
+	f.h.T.Helper()
+	if err := os.WriteFile(filepath.Join(f.h.Root, "record-gates", name), nil, 0o600); err != nil {
+		f.h.T.Fatal(err)
+	}
+}
+
+// ReleaseAllRecords releases every container's record, those not yet started too.
+func (f *FakeDocker) ReleaseAllRecords() { f.ReleaseRecord("all") }
+
 // ModuleRoot is the module root, found from the working directory (a test runs in its package).
 func ModuleRoot(t interface{ Fatal(...any) }) string {
 	dir, err := os.Getwd()
