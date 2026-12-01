@@ -1,12 +1,14 @@
 package status
 
 import (
+	"encoding"
 	"encoding/json"
 	"os"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // schemaTarget names a struct and the place in docs/status.schema.json it is documented at (a path
@@ -41,37 +43,57 @@ func uncoveredStructs(root reflect.Type, targets []schemaTarget) []string {
 		covered[tg.typ] = true
 	}
 	seen := map[reflect.Type]bool{}
+	checked := map[reflect.Type]bool{}
 	var problems []string
-	var walk func(t reflect.Type)
-	walk = func(t reflect.Type) {
-		switch t.Kind() {
-		case reflect.Pointer, reflect.Slice, reflect.Array:
-			walk(t.Elem())
-		case reflect.Map:
-			walk(t.Key())
-			walk(t.Elem())
-		case reflect.Struct:
-			if seen[t] {
-				return
-			}
-			seen[t] = true
+	// flat is whether t is reached as a flattened embedded struct: its keys are checked inside the
+	// outer object, so it is walked but not reported.
+	var walk func(t reflect.Type, flat bool)
+	walk = func(t reflect.Type, flat bool) {
+		if isMarshaler(t) {
+			return
+		}
+		if t.Kind() == reflect.Struct && !flat && !checked[t] {
+			checked[t] = true
 			if !covered[t] {
 				problems = append(problems, t.String()+": reachable from "+root.String()+" but not listed in the schema targets")
 			}
+		}
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			walk(t.Elem(), flat)
+		case reflect.Map:
+			walk(t.Key(), false)
+			walk(t.Elem(), false)
+		case reflect.Struct:
 			for i := 0; i < t.NumField(); i++ {
 				f := t.Field(i)
 				if f.PkgPath != "" && !f.Anonymous {
 					continue
 				}
-				if f.Tag.Get("json") == "-" {
+				tag := f.Tag.Get("json")
+				if tag == "-" {
 					continue
 				}
-				walk(f.Type)
+				name, _, _ := strings.Cut(tag, ",")
+				walk(f.Type, f.Anonymous && name == "")
 			}
 		}
 	}
-	walk(root)
+	walk(root, false)
 	return problems
+}
+
+// isMarshaler is whether t, or a pointer to it, implements json.Marshaler or encoding.TextMarshaler:
+// encoding/json writes such a type as a scalar, not as an object.
+func isMarshaler(t reflect.Type) bool {
+	jm := reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+	tm := reflect.TypeOf((*encoding.TextMarshaler)(nil)).Elem()
+	p := reflect.PointerTo(t)
+	return t.Implements(jm) || t.Implements(tm) || p.Implements(jm) || p.Implements(tm)
 }
 
 type jsonKey struct {
@@ -79,34 +101,96 @@ type jsonKey struct {
 	omit bool
 }
 
-// jsonKeys is the object keys encoding/json writes for typ: unexported fields are skipped and the
-// fields of an embedded struct with no json name are flattened into the outer object.
+// keyEntry is a candidate key with the depth it was found at and whether its name came from a tag.
+type keyEntry struct {
+	jsonKey
+	depth  int
+	tagged bool
+}
+
+// jsonKeys is the object keys encoding/json writes for typ: unexported fields are skipped, the
+// fields of an embedded struct (or pointer to struct, exported or not) with no json name are
+// flattened into the outer object, and name conflicts are settled as encoding/json settles them:
+// the shallower field wins; at equal depth a tagged field beats an untagged one; otherwise every
+// field with that name is dropped. A type that marshals itself (a Marshaler) is a scalar and is
+// not flattened.
 func jsonKeys(typ reflect.Type) []jsonKey {
-	var out []jsonKey
-	for i := 0; i < typ.NumField(); i++ {
-		f := typ.Field(i)
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
+	var all []keyEntry
+	var collect func(t reflect.Type, depth int, path map[reflect.Type]bool)
+	collect = func(t reflect.Type, depth int, path map[reflect.Type]bool) {
+		if path[t] {
+			return
 		}
-		name, opts, _ := strings.Cut(tag, ",")
-		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
-			out = append(out, jsonKeys(f.Type)...)
-			continue
+		path[t] = true
+		defer delete(path, t)
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name, opts, _ := strings.Cut(tag, ",")
+			if f.Anonymous && name == "" {
+				ft := f.Type
+				if ft.Kind() == reflect.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() == reflect.Struct && !isMarshaler(ft) {
+					collect(ft, depth+1, path)
+					continue
+				}
+			}
+			if f.PkgPath != "" {
+				continue
+			}
+			tagged := name != ""
+			if name == "" {
+				name = f.Name
+			}
+			omit := false
+			for _, o := range strings.Split(opts, ",") {
+				if o == "omitempty" || o == "omitzero" {
+					omit = true
+				}
+			}
+			all = append(all, keyEntry{jsonKey{name, omit}, depth, tagged})
 		}
-		if f.PkgPath != "" {
-			continue
-		}
-		if name == "" {
-			name = f.Name
-		}
-		omit := false
-		for _, o := range strings.Split(opts, ",") {
-			if o == "omitempty" {
-				omit = true
+	}
+	collect(typ, 0, map[reflect.Type]bool{})
+
+	byName := map[string][]int{}
+	for i, e := range all {
+		byName[e.name] = append(byName[e.name], i)
+	}
+	winner := map[int]bool{}
+	for _, idx := range byName {
+		min := all[idx[0]].depth
+		for _, i := range idx {
+			if all[i].depth < min {
+				min = all[i].depth
 			}
 		}
-		out = append(out, jsonKey{name, omit})
+		var shallow, tagged []int
+		for _, i := range idx {
+			if all[i].depth == min {
+				shallow = append(shallow, i)
+				if all[i].tagged {
+					tagged = append(tagged, i)
+				}
+			}
+		}
+		switch {
+		case len(tagged) == 1:
+			winner[tagged[0]] = true
+		case len(tagged) == 0 && len(shallow) == 1:
+			winner[shallow[0]] = true
+		}
+	}
+	var out []jsonKey
+	for i, e := range all {
+		if winner[i] {
+			out = append(out, e.jsonKey)
+		}
 	}
 	return out
 }
@@ -125,8 +209,9 @@ func schemaNode(schema map[string]any, path []string) map[string]any {
 
 // checkSchema compares each target struct's json keys with its schema object and returns one
 // problem per mismatch: a key the schema lacks, a schema property no key matches, a key emitted
-// always (no omitempty) that is neither required nor described as optional, and a required key
-// that may be omitted.
+// always (no omitempty or omitzero) that is neither required nor described as optional, a required
+// key that may be omitted, and a required name that is neither a schema property nor a struct key.
+// It also reports a target with no schema object at its path.
 func checkSchema(schema map[string]any, targets []schemaTarget) []string {
 	var problems []string
 	for _, tg := range targets {
@@ -156,7 +241,7 @@ func checkSchema(schema map[string]any, targets []schemaTarget) []string {
 				problems = append(problems, tg.name+"."+name+": always emitted but neither required nor described as optional")
 			}
 			if required[name] && omit {
-				problems = append(problems, tg.name+"."+name+": required in the schema but tagged omitempty")
+				problems = append(problems, tg.name+"."+name+": required in the schema but may be omitted (omitempty or omitzero)")
 			}
 		}
 		var names []string
@@ -221,25 +306,16 @@ func TestStatusSchemaMatchesTheStructs(t *testing.T) {
 }
 
 func TestSchemaCheckCatchesAWaiterPropertyMissingFromTheSchema(t *testing.T) {
-	s := loadSchema(t)
-	b, _ := json.Marshal(s)
-	var cp map[string]any
-	if err := json.Unmarshal(b, &cp); err != nil {
-		t.Fatal(err)
-	}
-	delete(schemaNode(cp, []string{"properties", "pools", "items", "properties", "waiters", "items", "properties"}), "aged")
+	cp := schemaCopy(t)
+	delete(schemaNode(cp, append(append([]string{}, waiterObjPath...), "properties")), "aged")
 	if problems := checkSchema(cp, statusTargets()); !hasProblem(problems, "Waiter.aged") {
 		t.Fatalf("no problem names Waiter.aged: %v", problems)
 	}
 }
 
 func TestSchemaCheckRejectsAnAbsentOtherwiseDescriptionOnAnAlwaysEmittedKey(t *testing.T) {
-	b, _ := json.Marshal(loadSchema(t))
-	var cp map[string]any
-	if err := json.Unmarshal(b, &cp); err != nil {
-		t.Fatal(err)
-	}
-	props := schemaNode(cp, []string{"properties", "pools", "items", "properties", "waiters", "items", "properties"})
+	cp := schemaCopy(t)
+	props := schemaNode(cp, append(append([]string{}, waiterObjPath...), "properties"))
 	props["waited_s"] = map[string]any{"description": "whole seconds from since to the report's time; absent otherwise"}
 	if problems := checkSchema(cp, statusTargets()); !hasProblem(problems, "Waiter.waited_s") {
 		t.Fatalf("no problem names Waiter.waited_s: %v", problems)
@@ -338,9 +414,181 @@ func TestSchemaCheckCatchesAnExtraStructKey(t *testing.T) {
 		Job   string `json:"job"`
 		Extra string `json:"extra_key"`
 	}
-	waiter := []string{"properties", "pools", "items", "properties", "waiters", "items"}
-	problems := checkSchema(loadSchema(t), []schemaTarget{{"Waiter", reflect.TypeOf(fixture{}), waiter}})
+	problems := checkSchema(loadSchema(t), []schemaTarget{{"Waiter", reflect.TypeOf(fixture{}), waiterObjPath}})
 	if !hasProblem(problems, "Waiter.extra_key") {
 		t.Fatalf("no problem names Waiter.extra_key: %v", problems)
+	}
+}
+
+// loopSlice and loopMap are recursive types with no struct in the cycle.
+type loopSlice []loopSlice
+type loopMap map[string]loopMap
+type loopRoot struct {
+	S loopSlice
+	M loopMap
+}
+
+func TestUncoveredStructsEndsOnARecursiveNonStructType(t *testing.T) {
+	root := reflect.TypeOf(loopRoot{})
+	if problems := uncoveredStructs(root, []schemaTarget{{"Root", root, nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type ptrInner struct {
+	A string `json:"a"`
+}
+type hiddenInner struct {
+	B string `json:"b"`
+}
+type ptrFixture struct {
+	*ptrInner
+	hiddenInner
+	Job string `json:"job"`
+}
+
+func TestSchemaCheckFlattensEmbeddedPointersAndUnexportedStructs(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"a": map[string]any{}, "b": map[string]any{}, "job": map[string]any{}},
+		"required":   []any{"a", "b", "job"},
+	}
+	if problems := checkSchema(schema, []schemaTarget{{"Ptr", reflect.TypeOf(ptrFixture{}), nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type zeroFixture struct {
+	X string `json:"x,omitzero"`
+}
+
+func TestSchemaCheckCatchesAnOmitzeroKeyListedAsRequired(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"x": map[string]any{}},
+		"required":   []any{"x"},
+	}
+	problems := checkSchema(schema, []schemaTarget{{"Zero", reflect.TypeOf(zeroFixture{}), nil}})
+	if !hasProblem(problems, "Zero.x") {
+		t.Fatalf("no problem names Zero.x: %v", problems)
+	}
+}
+
+type shallowIn struct {
+	Name  string `json:"name,omitempty"`
+	Other string `json:"other"`
+}
+type shallowOuter struct {
+	Name string `json:"name"`
+	shallowIn
+}
+
+func TestSchemaCheckShallowerFieldWinsANameConflict(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"name": map[string]any{}, "other": map[string]any{}},
+		"required":   []any{"name", "other"},
+	}
+	if problems := checkSchema(schema, []schemaTarget{{"Shallow", reflect.TypeOf(shallowOuter{}), nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type dropA struct {
+	V string
+}
+type dropB struct {
+	V string
+}
+type dropFixture struct {
+	dropA
+	dropB
+	Keep string `json:"keep"`
+}
+
+func TestSchemaCheckDropsAnEqualDepthNameConflict(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"keep": map[string]any{}},
+		"required":   []any{"keep"},
+	}
+	if problems := checkSchema(schema, []schemaTarget{{"Drop", reflect.TypeOf(dropFixture{}), nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type tagA struct {
+	V string `json:"V,omitempty"`
+}
+type tagB struct {
+	V string
+}
+type tagFixture struct {
+	tagA
+	tagB
+}
+
+func TestSchemaCheckTaggedFieldWinsAnEqualDepthNameConflict(t *testing.T) {
+	schema := map[string]any{"properties": map[string]any{"V": map[string]any{}}}
+	if problems := checkSchema(schema, []schemaTarget{{"Tag", reflect.TypeOf(tagFixture{}), nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type marshalerVal struct{ A int }
+
+func (marshalerVal) MarshalJSON() ([]byte, error) { return []byte(`"x"`), nil }
+
+type marshalerPtr struct{ B int }
+
+func (*marshalerPtr) MarshalText() ([]byte, error) { return []byte("x"), nil }
+
+type marshalerRoot struct {
+	T time.Time
+	M marshalerVal
+	P *marshalerPtr
+	Q marshalerPtr
+}
+
+func TestUncoveredStructsTreatsMarshalersAsScalars(t *testing.T) {
+	targets := []schemaTarget{{"Root", reflect.TypeOf(marshalerRoot{}), nil}}
+	if problems := uncoveredStructs(reflect.TypeOf(marshalerRoot{}), targets); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type embTime struct {
+	time.Time
+	Job string `json:"job"`
+}
+
+func TestSchemaCheckDoesNotFlattenAnEmbeddedMarshaler(t *testing.T) {
+	schema := map[string]any{
+		"properties": map[string]any{"Time": map[string]any{}, "job": map[string]any{}},
+		"required":   []any{"Time", "job"},
+	}
+	if problems := checkSchema(schema, []schemaTarget{{"Emb", reflect.TypeOf(embTime{}), nil}}); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+type flatIn struct {
+	Extra string `json:"extra"`
+}
+type flatRoot struct {
+	Job string `json:"job"`
+	flatIn
+}
+type namedEmbRoot struct {
+	flatIn `json:"in"`
+}
+
+func TestUncoveredStructsSkipsAFlattenedEmbeddedStruct(t *testing.T) {
+	targets := []schemaTarget{{"Root", reflect.TypeOf(flatRoot{}), nil}}
+	if problems := uncoveredStructs(reflect.TypeOf(flatRoot{}), targets); len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+}
+
+func TestUncoveredStructsStillReportsANamedEmbeddedStruct(t *testing.T) {
+	targets := []schemaTarget{{"Root", reflect.TypeOf(namedEmbRoot{}), nil}}
+	if problems := uncoveredStructs(reflect.TypeOf(namedEmbRoot{}), targets); !hasProblem(problems, "flatIn") {
+		t.Fatalf("no problem names flatIn: %v", problems)
 	}
 }
