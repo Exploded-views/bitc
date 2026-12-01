@@ -2,7 +2,8 @@ package config
 
 // SpritesRefusal is the config problem for any [providers.sprites] table or a pool naming
 // sprites on every path but a cleanup: Sprites jobs are refused in this release, with or without
-// experimental_remote, until the egress fix (#6) lands and is reviewed. A cleanup (sweep, doctor
+// experimental_remote, until enabling them (#6) is done; the network policy itself is already
+// correct. A cleanup (sweep, doctor
 // --remote: LoadOptions.Cleanup) gets the provider as CleanupOnly instead.
 const SpritesRefusal = "Sprites jobs are refused in this release: the network policy bitc sets is now " +
 	"correct (it ends in a deny-all rule), but enabling Sprites jobs is still tracked in " +

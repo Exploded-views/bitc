@@ -49,8 +49,8 @@ entries; a name is `[A-Z][A-Z0-9_]{0,63}` and may not be `PATH`, `HOME`, `SHELL`
 `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSLKEYLOGFILE`, `GLIBC_TUNABLES`, `HOSTALIASES`,
 `RES_OPTIONS`, `TMPDIR`, `ENV`, `BASH_ENV`, `LOCALDOMAIN` or `PS4`, start with `BITC_`,
 `RUNPOD_`, `LD_`, `SSH_`, `SSL_`, `GIT_`, `GO`, `CGO_`, `CURL_` or `MALLOC_`, or end with
-`_PROXY`. A value is at most 256 bytes, on one line,
-without `{{`. The job does not see these variables: they belong to the pod, not to the command.
+`_PROXY`. A value is at most 256 bytes, with no control character and
+no `{{`. The job does not see these variables: they belong to the pod, not to the command.
 `bitc config explain` shows the names with `<redacted>` values, and an error names the key, never
 the value. [spec.md](spec.md) section 8.7 has the rules.
 
