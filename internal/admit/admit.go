@@ -94,7 +94,7 @@ func Acquire(ctx context.Context, r Request) (*Hold, error) {
 		}
 	}
 	me, err := newTicket(r.Layout, r.Pool.Name, Ticket{Pid: os.Getpid(), Start: self.Start, Argv: r.Argv,
-		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token})
+		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token}, now())
 	if err != nil {
 		return nil, exit.Unavailablef("cannot create a ticket: %v", err)
 	}
@@ -205,14 +205,8 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 	}
 
 	// A normal ticket that has waited priority.aging queues as a high ticket does: by arrival.
-	aging := a.r.Eff.Scale(a.r.Eff.Priority.Aging)
-	class := func(t Ticket) int {
-		if t.Class == 1 && aging > 0 && now.UnixNano()-t.WaitStarted >= int64(aging) {
-			return 0
-		}
-		return t.Class
-	}
-	myClass := class(a.me.t)
+	meFile := TicketFile{Name: a.me.name, Pool: a.me.pool, T: a.me.t}
+	myClass := effectiveClass(a.r.Eff, now, a.me.t)
 
 	// priority: a normal ticket waits while the pool has a live high ticket (per pool)
 	if myClass == 1 && !a.samePool {
@@ -247,7 +241,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		case t.T.Nested:
 		case t.T.State == "running":
 			running++
-		case ticketBefore(class(t.T), t, myClass, a.me):
+		case QueueBefore(a.r.Eff, now, t, meFile):
 			pos++
 		}
 	}
@@ -367,16 +361,32 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 	return a.admitted(now)
 }
 
-// ticketBefore reports whether t, of effective class tc, queues ahead of me, of effective class
-// mc: the order is (effective class, WaitStarted, name).
-func ticketBefore(tc int, t TicketFile, mc int, me *own) bool {
-	switch {
-	case tc != mc:
-		return tc < mc
-	case t.T.WaitStarted != me.t.WaitStarted:
-		return t.T.WaitStarted < me.t.WaitStarted
+// Aged reports whether t is a normal ticket that has waited priority.aging as of now (aging
+// scaled by [test] time_scale; 0 turns aging off). An aged ticket queues as a high one does.
+func Aged(e *config.Effective, now time.Time, t Ticket) bool {
+	aging := e.Scale(e.Priority.Aging)
+	return t.Class == 1 && aging > 0 && now.UnixNano()-t.WaitStarted >= int64(aging)
+}
+
+// effectiveClass is t's class in the queue: 0 for a high or an aged ticket, else its own.
+func effectiveClass(e *config.Effective, now time.Time, t Ticket) int {
+	if Aged(e, now, t) {
+		return 0
 	}
-	return t.Name < me.name
+	return t.Class
+}
+
+// QueueBefore reports whether a queues ahead of b as of now: the order is (effective class,
+// WaitStarted, name). Admission and status both order tickets by it.
+func QueueBefore(e *config.Effective, now time.Time, a, b TicketFile) bool {
+	ac, bc := effectiveClass(e, now, a.T), effectiveClass(e, now, b.T)
+	switch {
+	case ac != bc:
+		return ac < bc
+	case a.T.WaitStarted != b.T.WaitStarted:
+		return a.T.WaitStarted < b.T.WaitStarted
+	}
+	return a.Name < b.Name
 }
 
 func (a *admission) admitted(now time.Time) (bool, string, error) {

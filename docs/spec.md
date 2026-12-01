@@ -141,6 +141,11 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   seconds). `--json` adds per pool `wait` (the configured wait) and, only with waiters,
   `oldest_wait_s`, and per waiter `waited_s` (integer seconds). Every age is measured to the
   report's own `time`, so text and JSON agree.
+  Waiters are listed in the order admission takes them at the report's `time`: effective class
+  (a high waiter, or a normal one that has waited `priority.aging`, first), then wait start, then
+  ticket name. Such an aged normal waiter keeps `"class": "normal"` and has `"aged": true` (present
+  only when true); the text shows its class as `normal (aged)`. Nested waiting tickets are listed
+  in the same order, although admission's queue count skips them.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).
@@ -1559,7 +1564,7 @@ Each is a `changed` row in `behaviours.toml`; they are listed in 15.
   to local or retries; signals stay absorbed through all cleanup and cut the create-retry wait short.
 - Sweep tears down only resources with this install's owner tag; others need `--foreign` (legacy
   deleted any pool pod past timeout + 15 min, account-wide).
-- The host sampler is dropped (`status --json` from a timer replaces it).
+- The host sampler is dropped (`status --json` from a timer replaces it; see [status-timer.md](status-timer.md)).
 - State lives in `~/.local/state/bitc` (`$XDG_STATE_HOME/bitc`), never in a cache dir (legacy kept it
   under the cache dir, which cache cleaners may wipe).
 - Internal errors (bitc's own bugs) exit 69 with `bitc: internal error: <msg>` (legacy:
