@@ -103,6 +103,9 @@ type Host struct {
 	ExperimentalRemote bool
 }
 
+// Pool: RemoteDCs is the pool's ordered data-centre list per provider type
+// (remote_limits.data_centers), which replaces the provider's own; RemoteUSOnly is
+// remote_limits.us_only, a check that every RunPod data centre in effect starts with US-.
 type Pool struct {
 	Name             string
 	AdHoc            bool
@@ -122,6 +125,8 @@ type Pool struct {
 	OnSignal         string // "terminate" | "forward-and-wait"
 	Hooks            Hooks
 	RemoteSize       map[string]string // provider type -> size key
+	RemoteDCs        map[string][]string
+	RemoteUSOnly     bool
 	RemoteTimeout    time.Duration
 	Remote           *PoolRemote // repo [pools.<p>.remote], nil if absent
 	Container        *Container  // host [pools.<p>.container]: run local commands in a container, nil if absent

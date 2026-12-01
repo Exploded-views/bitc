@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -84,6 +85,63 @@ func enum(p *problems, file, key string, s *string, def string, allowed ...strin
 	}
 	p.addf("%s: %s = %q must be one of %s", file, key, *s, strings.Join(allowed, ", "))
 	return def
+}
+
+// MaxDataCenters bounds a data-centre list (provider data_centers, pool remote_limits.data_centers).
+const MaxDataCenters = 8
+
+// dataCenterRE is the whole check on a RunPod data-centre ID: RunPod publishes no ID format, so an
+// unknown ID is refused by RunPod at create, not here.
+var dataCenterRE = regexp.MustCompile(`^[A-Z0-9][A-Z0-9-]{1,31}$`)
+
+// ValidDataCenterID reports whether s has the shape of a RunPod data-centre ID.
+func ValidDataCenterID(s string) bool { return dataCenterRE.MatchString(s) }
+
+// DataCenterListProblem is why ids is not a valid data-centre list (one to MaxDataCenters valid,
+// distinct IDs), or "".
+func DataCenterListProblem(ids []string) string {
+	if len(ids) < 1 || len(ids) > MaxDataCenters {
+		return fmt.Sprintf("must be a list of 1 to %d data-centre IDs", MaxDataCenters)
+	}
+	seen := map[string]bool{}
+	for i, id := range ids {
+		switch {
+		case !ValidDataCenterID(id):
+			return fmt.Sprintf("entry %d (%q) must match ^[A-Z0-9][A-Z0-9-]{1,31}$", i, id)
+		case seen[id]:
+			return fmt.Sprintf("entry %d (%q) is listed twice", i, id)
+		}
+		seen[id] = true
+	}
+	return ""
+}
+
+// usDataCenter is the prefix RunPod gives its US data centres; us_only is a check on it.
+const usDataCenter = "US-"
+
+// runpodDataCenters is the provider-level list of the configured [providers.runpod] table, from its
+// raw keys: data_centers, else the one-entry data_center. The provider decodes the same keys
+// strictly; this read only feeds the us_only check and ignores what is malformed.
+func runpodDataCenters(pr *Provider) []string {
+	if pr == nil {
+		return nil
+	}
+	switch l := pr.Raw["data_centers"].(type) {
+	case []string:
+		return l
+	case []any:
+		var out []string
+		for _, e := range l {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	if s, ok := pr.Raw["data_center"].(string); ok && s != "" {
+		return []string{s}
+	}
+	return nil
 }
 
 // applyHost fills host-only sections from the host layer and built-in defaults (spec 5.4).
@@ -444,6 +502,36 @@ func mergePools(p *problems, e *Effective, host layer, repo *layer) {
 				if pr := e.Providers[t]; pr != nil && pr.Plugin != nil {
 					if _, ok := pr.Sizes[sk]; !ok { // a plugin prices only the sizes the host lists (A.7.1)
 						p.addf("%s: providers.%s.sizes: a usd_per_hour per size is required for a plugin", host.file, t)
+					}
+				}
+			}
+			for t, ids := range hp.RemoteLimits.DataCenters {
+				k := key + ".remote_limits.data_centers." + t
+				switch {
+				case t != "runpod":
+					p.addf("%s: %s: a data-centre list is for runpod only", host.file, k)
+				default:
+					if why := DataCenterListProblem(ids); why != "" {
+						p.addf("%s: %s %s", host.file, k, why)
+					}
+				}
+			}
+			if len(hp.RemoteLimits.DataCenters) > 0 {
+				pool.RemoteDCs = hp.RemoteLimits.DataCenters
+			}
+			pool.RemoteUSOnly = hp.RemoteLimits.USOnly != nil && *hp.RemoteLimits.USOnly
+			if pool.RemoteUSOnly {
+				// a fail-closed check on the list in effect (the pool's, else the provider's), never a filter
+				ids := pool.RemoteDCs["runpod"]
+				if len(ids) == 0 {
+					ids = runpodDataCenters(e.Providers["runpod"])
+				}
+				if len(ids) == 0 {
+					p.addf("%s: %s.remote_limits.us_only = true but no data centre is in effect for runpod (set data_centers)", host.file, key)
+				}
+				for _, id := range ids {
+					if !strings.HasPrefix(id, usDataCenter) {
+						p.addf("%s: %s.remote_limits.us_only = true but data centre %q is not a US data centre (its ID does not start with %s)", host.file, key, id, usDataCenter)
 					}
 				}
 			}

@@ -1457,7 +1457,7 @@ costs and leaks nothing, so no rail applies. Hooks run only here.
 CPU pods; the first remote provider and the only one in M2. Caps: all four. Keys: `image` (needs
 `sh` and curl, wget, apt or apk) and `sizes` required; `api_base` (`https://api.runpod.io`),
 `proxy_domain` (`proxy.runpod.net`), `cloud` (`SECURE`), `disk` (`40GiB`), `port` (`8090`);
-optional `data_center` and `pod_env`. `Endpoints` = `api_base` and `*.<proxy_domain>`. M2 mounts no network
+optional `data_centers` (or its one-entry form `data_center`) and `pod_env`. `Endpoints` = `api_base` and `*.<proxy_domain>`. M2 mounts no network
 volume (caches: 16.1).
 
 - **`pod_env`** (host file only; a repo file that sets it is 78): `pod_env = { NAME = "value" }`
@@ -1512,6 +1512,25 @@ volume (caches: 16.1).
   created, and one stderr line names the size and the type (`bitc: runpod: size cpu8: no capacity
   for cpu3c, created on cpu5c (8 vcpu, $0.30/h)`). A listed pod does not say which type it runs
   on, so `List` prices it at the chain's dearest type unless the API's own cost is higher.
+- **Data centres:** `data_centers = ["<id>", ...]` is an ordered list of 1 to 8 IDs, each matching
+  `^[A-Z0-9][A-Z0-9-]{1,31}$`, none repeated; `data_center = "<id>"` is the one-entry form, with
+  the same check, and setting both is 78 naming both keys. RunPod publishes no ID format, so an ID
+  it does not know is refused at create (a 400 that is not the no-capacity answer, so it ends the
+  create). A pool's host-only `remote_limits.data_centers = { runpod = [...] }` (same checks;
+  `runpod` is the only type) replaces the provider's list for that pool, and the JobSpec carries
+  the list in effect. Each create attempt sends `dataCenterIds = [<one id>]`. The walk is
+  type-major: for each CPU type of the chain in order, each data centre in order, one create per
+  (type, centre), moving on **only** on the no-capacity answer; any other answer ends the create as
+  above. Every attempt carries the same name, owner tag and `pod_env`. When every (type, centre)
+  is out of capacity the transient error names the size, the types and the centres. The stderr
+  note names the centres when a fallback was used (`... no capacity for cpu3c in US-TX-3, created
+  on cpu5c in US-KS-2 ...`). RunPod prices a CPU type per vCPU, not per data centre, so the
+  estimate and cap check are unchanged. With no list, `dataCenterIds` is omitted (RunPod chooses)
+  and there is one create per type. A pool's host-only `remote_limits.us_only = true` (default
+  `false`) is a check, never a filter: every RunPod data centre in effect for the pool (its list,
+  else the provider's) must start with `US-`, the prefix RunPod gives its US data centres; any
+  other ID is 78 naming the pool and the ID, and `us_only` with no data centre in effect is 78.
+  A repo file that sets either pool key is refused like the other `remote_limits` keys.
 - **Create body:** `image`, `cpu {id, vcpuCount}`, `cloud`, `dataCenterIds`, `disk`, `ports
   ["<port>/http"]`, `entrypoint ["/bin/sh","-c"]`, `cmd [stub]` (no other top-level key: the API refuses unknown ones with a 422), env `BITC_SPEC` (base64),
   `BITC_AGENT_SHA256`, `BITC_API_BASE` (the provider's configured API base, for self-delete), `BITC_DEADLINE`, `BITC_OWNER`, `BITC_PROVIDER_TYPE`, and the repo's deploy

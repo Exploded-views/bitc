@@ -71,10 +71,15 @@ type Fake struct {
 	holds   map[string]chan struct{} // "POST /v2/pods" -> closed by Release
 	held    map[string]bool          // a call reached its hold
 	agents  sync.WaitGroup           // one per running agent reader/waiter
+
+	// create attempts by data centre (no-capacity <cpu id>@<data centre>)
+	nocapAt  map[string]bool  // "<cpu id>@<data centre>" pairs whose creates answer "no capacity"
+	triedAt  []string         // "<cpu id>@<dataCenterIds joined by ,>" of every create attempt, in order
+	attempts []map[string]any // the parsed body of every create attempt, refused or not, in order
 }
 
 func New(t testing.TB, o Options) *Fake {
-	f := &Fake{t: t, o: o, pods: map[string]*pod{}, once: map[string]int{}, holds: map[string]chan struct{}{}, held: map[string]bool{}, nocap: map[string]bool{}}
+	f := &Fake{t: t, o: o, pods: map[string]*pod{}, once: map[string]int{}, holds: map[string]chan struct{}{}, held: map[string]bool{}, nocap: map[string]bool{}, nocapAt: map[string]bool{}}
 	f.api = httptest.NewServer(http.HandlerFunc(f.serveAPI))
 	f.proxy = httptest.NewServer(http.HandlerFunc(f.serveProxy))
 	t.Cleanup(func() {
@@ -109,12 +114,18 @@ func (f *Fake) ProxyAddr() string { return strings.TrimPrefix(f.proxy.URL, "http
 // "hold <METHOD> <path>" (e.g. "hold POST /v2/pods"): every such call is recorded and does its
 // work (a create makes its pod), then its answer waits until Release or until the client gives
 // up. Race tests use it instead of fixed delays. "no-capacity <cpu id>" (e.g. "no-capacity cpu3c")
-// answers the no-capacity 400 to every create whose cpu.id is that one, and to no other.
+// answers the no-capacity 400 to every create whose cpu.id is that one (in every data centre), and
+// to no other. "no-capacity <cpu id>@<data centre>" (e.g. "no-capacity cpu3c@US-CA-2") answers it
+// only to creates of that cpu.id whose dataCenterIds name that data centre.
 func (f *Fake) Behave(b string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if id, ok := strings.CutPrefix(b, "no-capacity "); ok {
-		f.nocap[id] = true
+		if strings.Contains(id, "@") {
+			f.nocapAt[id] = true
+		} else {
+			f.nocap[id] = true
+		}
 		return
 	}
 	if call, ok := strings.CutPrefix(b, "hold "); ok {
@@ -209,6 +220,21 @@ func (f *Fake) Tried() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.tried...)
+}
+
+// TriedAt is "<cpu id>@<dataCenterIds joined by ,>" of every create attempt so far, in order,
+// including the refused ones ("<cpu id>@" when the body names no data centre).
+func (f *Fake) TriedAt() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.triedAt...)
+}
+
+// Attempts is the parsed body of every create attempt so far, in order, including the refused ones.
+func (f *Fake) Attempts() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.attempts...)
 }
 
 func (f *Fake) Bodies() []map[string]any {
@@ -320,10 +346,26 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 		} `json:"cpu"`
 	}
 	_ = json.Unmarshal(raw, &probe)
+	var parsed map[string]any
+	_ = json.Unmarshal(raw, &parsed)
+	var centres []string
+	if l, ok := parsed["dataCenterIds"].([]any); ok {
+		for _, e := range l {
+			if s, ok := e.(string); ok {
+				centres = append(centres, s)
+			}
+		}
+	}
+	nocapHere := false
 	f.mu.Lock()
+	for _, dc := range centres {
+		nocapHere = nocapHere || f.nocapAt[probe.CPU.ID+"@"+dc]
+	}
 	f.tried = append(f.tried, probe.CPU.ID)
+	f.triedAt = append(f.triedAt, probe.CPU.ID+"@"+strings.Join(centres, ","))
+	f.attempts = append(f.attempts, parsed)
 	switch {
-	case f.nocap[probe.CPU.ID]:
+	case f.nocap[probe.CPU.ID] || nocapHere:
 		f.mu.Unlock()
 		w.WriteHeader(400)
 		_, _ = w.Write([]byte(`{"error":"There are no longer any instances available with the requested specifications"}`))

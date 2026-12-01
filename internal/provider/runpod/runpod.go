@@ -84,6 +84,11 @@ func (p *Provider) Estimate(_ context.Context, j *provider.JobSpec) (config.Micr
 
 // createBody is the POST /v2/pods body (spec 8.7); under 100 KiB, checked before sending.
 func (p *Provider) createBody(j *provider.JobSpec, as agent.Spec, z CPU) (map[string]any, error) {
+	return p.createBodyIn(j, as, z, p.set.DataCenters)
+}
+
+// createBodyIn is createBody with dataCenterIds set to centres (none: the key is left out).
+func (p *Provider) createBodyIn(j *provider.JobSpec, as agent.Spec, z CPU, centres []string) (map[string]any, error) {
 	enc, err := as.Encode()
 	if err != nil {
 		return nil, err
@@ -116,8 +121,8 @@ func (p *Provider) createBody(j *provider.JobSpec, as agent.Spec, z CPU) (map[st
 		"entrypoint": []string{"/bin/sh", "-c"}, "cmd": []string{start},
 		"env": env,
 	}
-	if p.set.DataCenter != "" {
-		body["dataCenterIds"] = []string{p.set.DataCenter}
+	if len(centres) > 0 {
+		body["dataCenterIds"] = append([]string(nil), centres...)
 	}
 	b, _ := json.Marshal(body)
 	if len(b) >= 100<<10 {
@@ -138,12 +143,42 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 		as.Port = p.set.Port
 	}
 	chain := p.set.Sizes[j.SizeKey].Chain()
+	// The walk is type-major: every data centre of the preferred CPU type before the next type, so
+	// price stays the first preference. The pool's list replaces the provider's; with none, there is
+	// one attempt per type and no dataCenterIds, as before.
+	centres := j.DataCenters
+	if len(centres) == 0 {
+		centres = p.set.DataCenters
+	}
+	type attempt struct {
+		cpu    CPU
+		centre string // "" when no data centre is configured
+	}
+	var plan []attempt
+	for _, c := range chain {
+		if len(centres) == 0 {
+			plan = append(plan, attempt{cpu: c})
+		}
+		for _, dc := range centres {
+			plan = append(plan, attempt{c, dc})
+		}
+	}
+	where := func(centre string) string {
+		if centre == "" {
+			return ""
+		}
+		return " in " + centre
+	}
 	var code int
 	var resp []byte
 	var used CPU
 	var note string
-	for i, c := range chain {
-		body, err := p.createBody(j, as, c)
+	for i, a := range plan {
+		var ids []string
+		if a.centre != "" {
+			ids = []string{a.centre}
+		}
+		body, err := p.createBodyIn(j, as, a.cpu, ids)
 		if err != nil {
 			return provider.Handle{}, err
 		}
@@ -151,22 +186,27 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 		if err != nil {
 			return provider.Handle{}, &provider.ErrTransient{Why: "create: " + err.Error()}
 		}
-		used = c
-		// Only a no-capacity answer moves to the next type: any other answer (auth, ineligible,
-		// 429/5xx, a network error) ends the create here, as it does for a one-type size.
-		if noCapacity(code, resp) && i < len(chain)-1 {
+		used = a.cpu
+		// Only a no-capacity answer moves to the next (type, centre): any other answer (auth,
+		// ineligible, 429/5xx, a network error) ends the create here, as it does for a one-type size.
+		if noCapacity(code, resp) && i < len(plan)-1 {
 			continue
 		}
-		if noCapacity(code, resp) && len(chain) > 1 {
+		if noCapacity(code, resp) && len(plan) > 1 {
 			tried := make([]string, len(chain))
 			for k, t := range chain {
 				tried[k] = t.CPUType
 			}
-			return provider.Handle{}, &provider.ErrTransient{Why: fmt.Sprintf("create: size %s: no capacity for any CPU type (tried %s)",
-				j.SizeKey, strings.Join(tried, ", "))}
+			if len(centres) == 0 {
+				return provider.Handle{}, &provider.ErrTransient{Why: fmt.Sprintf("create: size %s: no capacity for any CPU type (tried %s)",
+					j.SizeKey, strings.Join(tried, ", "))}
+			}
+			return provider.Handle{}, &provider.ErrTransient{Why: fmt.Sprintf("create: size %s: no capacity for any CPU type in any data centre (tried CPU types %s in data centres %s)",
+				j.SizeKey, strings.Join(tried, ", "), strings.Join(centres, ", "))}
 		}
 		if i > 0 {
-			note = fmt.Sprintf("size %s: no capacity for %s, created on %s (%d vcpu, %s/h)", j.SizeKey, chain[0].CPUType, c.CPUType, c.VCPU, c.USDPerHour.Dollars())
+			note = fmt.Sprintf("size %s: no capacity for %s%s, created on %s%s (%d vcpu, %s/h)", j.SizeKey,
+				plan[0].cpu.CPUType, where(plan[0].centre), a.cpu.CPUType, where(a.centre), a.cpu.VCPU, a.cpu.USDPerHour.Dollars())
 		}
 		break
 	}

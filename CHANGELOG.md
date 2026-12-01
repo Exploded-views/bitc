@@ -15,6 +15,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fallbacks in order; any other error still ends the create. The cap check assumes the dearest
   type, the ledger books the price of the type that was created, and one stderr line names the
   size and the type ([#8](https://github.com/Exploded-views/bitc/issues/8)).
+- RunPod data centres. `data_centers = ["US-TX-3", "US-KS-2"]` in `[providers.runpod]` is an
+  ordered list of one to eight data centres. A create walks it type-major: each CPU type of the
+  size in every data centre in order, one data centre per attempt, moving on only when there is
+  no capacity. A pool can set its own list with `remote_limits.data_centers = { runpod = [...] }`,
+  and `remote_limits.us_only = true` makes a config error (exit 78) of any data centre in effect
+  for the pool whose ID does not start with `US-`; it is a check, never a filter (host file only).
+  The stderr note names the data centre when a fallback was used
+  ([#7](https://github.com/Exploded-views/bitc/issues/7)).
 - IO pressure admission. `io_pressure_max`, set under `[host]` for every pool or in a pool (the
   pool's value wins; `0` turns it off for that pool), is a percentage from 0 to 100 of the PSI
   `full avg60` figure in `/proc/pressure/io`. A run that would be admitted waits in FIFO order
@@ -25,6 +33,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is a config error (exit 78), like a pool's `memory`. `bitc config explain` prints
   `host.io_pressure_max` (`unset` when it is not set)
   ([#10](https://github.com/Exploded-views/bitc/issues/10)).
+
+### Changed
+
+- The one-entry `data_center` key in `[providers.runpod]` is now checked like each `data_centers`
+  entry (`[A-Z0-9][A-Z0-9-]{1,31}`); a value outside that shape is a config error (exit 78)
+  instead of a create that RunPod refuses. This includes `data_center = ""`, which used to mean
+  unset: remove the key instead ([#7](https://github.com/Exploded-views/bitc/issues/7)).
+
+### Fixed
+
+- The container orphan sweep could remove a live run's container. On Linux, bitc reads
+  `/proc/locks` to see whether a run still holds its ticket, and the kernel hands that file out a
+  page at a time, so while other locks come and go one read can miss a held lock. The sweep now
+  removes a container (and a run's cidfile and env file) only while holding the ticket's lock
+  itself, taken without waiting and kept through the removal. `bitc status`, `bitc sweep
+  --dry-run` and the legacy-holder view, which only look, read the lock table again until two
+  reads agree, so a held slot no longer shows as free on one bad read.
 
 ## [0.1.6] - 2026-12-01
 

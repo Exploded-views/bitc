@@ -79,6 +79,11 @@ type containerSchema struct {
 type poolRemoteLimitsSchema struct {
 	Size    map[string]string `toml:"size" bitc:"host"`
 	Timeout *string           `toml:"timeout" bitc:"host,default=90m"`
+	// DataCenters is, per provider type, the ordered data-centre list for the pool (RunPod only);
+	// it replaces the provider's own list. USOnly checks every data centre in effect for the pool
+	// starts with US-; it never filters.
+	DataCenters map[string][]string `toml:"data_centers" bitc:"host"`
+	USOnly      *bool               `toml:"us_only" bitc:"host,default=false"`
 }
 
 type groupSchema struct {
