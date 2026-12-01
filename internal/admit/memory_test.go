@@ -120,7 +120,7 @@ func TestAbandonDropsReservationWhenTicketWriteFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	me, err := newTicket(l, "heavy", Ticket{Pid: os.Getpid(), Start: self.Start, Class: 1, State: "waiting", Token: "x"})
+	me, err := newTicket(l, "heavy", Ticket{Pid: os.Getpid(), Start: self.Start, Class: 1, State: "waiting", Token: "x"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

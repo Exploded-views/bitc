@@ -1,7 +1,9 @@
 package conformance
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,73 @@ func TestK10_LaunchLineAndLedger(t *testing.T) {
 	r := h.Run("run", "heavy", "--", "echo", "x")
 	if !strings.Contains(r.Stderr, "bitc: runpod: heavy job ") || !strings.Contains(r.Stderr, " (cpu8) at ") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A create that fell back to a cheaper CPU type: the reservation made before the create (what the
+// caps see while the job runs) and the ledger's launch line hold the dearest type's estimate, the
+// ledger's end line is restated at the price of the type that was created, and one stderr line
+// names the size and the types (#8).
+func TestK11_CPUFallbackRestatesTheLedgerAtTheCreatedPrice(t *testing.T) {
+	h := harness.New(t)
+	f, _ := rpRepo(t, h, "")
+	const one = `sizes = { cpu8 = { cpu_type = "cpu3c", vcpu = 8, usd_per_hour = 0.24 } }`
+	const chain = `sizes = { cpu8 = { cpu_type = "cpu3c", vcpu = 8, usd_per_hour = 0.24, fallback = [` +
+		`{ cpu_type = "cpu3g", vcpu = 8, usd_per_hour = 0.10 }, { cpu_type = "cpu5c", vcpu = 8, usd_per_hour = 0.40 }] } }`
+	cfg := string(must(os.ReadFile(h.Config)))
+	if !strings.Contains(cfg, one) {
+		t.Fatalf("the host file has no %q", one)
+	}
+	h.Write(h.Config, strings.Replace(cfg, one, chain, 1), 0o600)
+	f.Behave("no-capacity cpu3c")
+	acct := filepath.Join(h.Root, "account", "remote", "runpod")
+	// the job prints the reservation file while it runs, which is while the reservation is held
+	r := h.Run("run", "heavy", "--", "sh", "-c", "cat "+filepath.Join(acct, "reservations.json"))
+	if r.Code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if got := f.Tried(); len(got) != 2 || got[0] != "cpu3c" || got[1] != "cpu3g" {
+		t.Fatalf("create attempts %v, want cpu3c refused then cpu3g created", got)
+	}
+	if n := strings.Count(r.Stderr, "bitc: runpod: size cpu8: no capacity for cpu3c, created on cpu3g (8 vcpu, "); n != 1 {
+		t.Errorf("%d fallback notes on stderr, want 1:\n%s", n, r.Stderr)
+	}
+	var resv []struct {
+		Estimate int64 `json:"estimate"`
+	}
+	if err := json.Unmarshal([]byte(r.Stdout), &resv); err != nil || len(resv) != 1 {
+		t.Fatalf("the reservation read while the job ran: %q (%v)", r.Stdout, err)
+	}
+	var launch, end map[string]any
+	for _, l := range lines(t, filepath.Join(acct, "ledger.jsonl")) {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) != nil {
+			continue
+		}
+		switch m["event"] {
+		case "launch":
+			launch = m
+		case "end":
+			end = m
+		}
+	}
+	if launch == nil || end == nil {
+		t.Fatalf("ledger launch %v, end %v", launch, end)
+	}
+	resUSD, launchUSD := float64(resv[0].Estimate)/1e6, launch["est_usd"].(float64)
+	endEst, endCost := end["est_usd"].(float64), end["cost_usd"].(float64)
+	if resUSD <= 0 || math.Abs(resUSD-launchUSD) > 1e-6 {
+		t.Errorf("reservation %v and launch line %v must hold the same estimate", resUSD, launchUSD)
+	}
+	// The estimate is price x span. The dearest type is $0.40/h and the created one $0.10/h, and
+	// the restated span is never longer than the reserved one, so the end line is at most a
+	// quarter of the reservation. Were it restated at the preferred type's price ($0.24/h) or left
+	// as the reservation, it would be above that.
+	if endEst <= 0 || endEst > resUSD*0.25 {
+		t.Errorf("end est_usd %v, want at most a quarter of the reservation %v (the created type's price)", endEst, resUSD)
+	}
+	if end["created"] != true || endCost <= 0 || endCost > endEst {
+		t.Errorf("end line %v: want created, and a cost above 0 and no more than its est_usd", end)
 	}
 }
 

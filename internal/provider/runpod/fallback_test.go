@@ -320,13 +320,16 @@ func TestEstimateCoversTheMostExpensiveTypeOfTheChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.set = s
-	j := &provider.JobSpec{SizeKey: "cpu8", Expiry: time.Now().Add(time.Hour)}
+	expiry := time.Now().Add(time.Hour)
+	j := &provider.JobSpec{SizeKey: "cpu8", Expiry: expiry}
+	hi := config.Micros(float64(300_000) * time.Until(expiry).Hours()) // the span only shrinks, so these bracket the call
 	est, err := p.Estimate(context.Background(), j)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if est < 299_000 || est > 300_000 {
-		t.Errorf("estimate %d micro-dollars for 1h, want the dearest type's 300000", est)
+	lo := config.Micros(float64(300_000) * time.Until(expiry).Hours())
+	if est < lo || est > hi {
+		t.Errorf("estimate %d micro-dollars, want the dearest type's 300000/h for the span, within [%d, %d]", est, lo, hi)
 	}
 }
 

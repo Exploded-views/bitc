@@ -63,7 +63,8 @@ Global flags before the subcommand: `--config <file>`, `--state-dir <dir>`, `-v`
 | `bitc config check \| explain [key] \| hook-env <pool> --slot N` | validate; show each effective value and its source; run an `env` hook without a lock and print the parse |
 | `bitc version [--json]` | version, commit, schema versions, `release` stamp |
 
-Hidden: `bitc __supervise <job>` (detached supervisor), `bitc __agent` (remote side, 8.4).
+Hidden: `bitc __supervise <job>` (detached supervisor), `bitc __agent` (remote side, 8.4),
+`bitc __container-guard <runtime> <name>` (removes a container when bitc is killed, 6.4).
 
 ### 3.1 `run`
 
@@ -125,7 +126,12 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 ### 3.3 `status`, `sweep`, `doctor`, `cancel`
 
 - **status** (`--json`: `docs/status.schema.json`): holders (job, slot, pid, cwd, argv, provider,
-  `nested`), waiters, last STARVED reason, groups, memory, per-provider resources, spend, breaker.
+  `nested`), waiters, last STARVED reason, groups, memory (off Linux there is no memory admission:
+  text says `memory: not used on macOS (no memory admission)`, `--json` has `memory.applies: false`),
+  per-provider resources, spend, breaker.
+  In text, each holder is one line: its argv is joined, cut after 512 bytes with ` [truncated]`,
+  and every control character (C0, DEL, C1) and Unicode line or paragraph separator is escaped
+  (`\n`, `\t`, `\r`, `\xNN`, `\uNNNN`). That form is for reading; `--json` keeps the exact argv.
   On Linux without a readable `/proc/locks` (no procfs, an LSM or seccomp denial, gVisor) a lock
   cannot be inspected without taking it, and status never takes one: a slot or group unit that is
   in use as far as its ticket or lock file shows reads `unknown` (text), `"unknown": true` on
@@ -136,6 +142,11 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
   seconds). `--json` adds per pool `wait` (the configured wait) and, only with waiters,
   `oldest_wait_s`, and per waiter `waited_s` (integer seconds). Every age is measured to the
   report's own `time`, so text and JSON agree.
+  Waiters are listed in the order admission takes them at the report's `time`: effective class
+  (a high waiter, or a normal one that has waited `priority.aging`, first), then wait start, then
+  ticket name. Such an aged normal waiter keeps `"class": "normal"` and has `"aged": true` (present
+  only when true); the text shows its class as `normal (aged)`. Nested waiting tickets are listed
+  in the same order, although admission's queue count skips them.
 - **sweep**: exit 0 unless 64/78 (78 also for a network-filesystem home, 8.3); prints `swept <kind> <id> (<why>)`. `--dry-run` never lists a ticket whose holder is `unknown` as swept; it prints `kept ticket <pool>/<name> (holder unknown: /proc/locks unreadable)`. Local: dead tickets and their
   process groups, dead supervisors' records (`lost`), stale staging dirs, rotation, `retention`.
   Remote: 8.3. Run it from a timer (`docs/sweep-timer.md`: systemd user timer, 15 min).
@@ -156,9 +167,9 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 | command's own (`128+N` if killed by signal N) | the command ran, locally or remotely | treat as the real result |
 | 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; uncreatable detached log | fix the call |
 | 66 `EX_NOINPUT` | `wait`/`logs`/`cancel`: no such job | check the name |
-| 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
+| 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; a container pool's runtime CLI is not on PATH, or docker failed before the container existed (6.4); no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
 | 75 `EX_TEMPFAIL` | starved; hook exited 75; remote infrastructure failure after start; no provider left after a transient failure | wait and retry |
-| 78 `EX_CONFIG` | invalid config file; host-only key in a repo file; `min_version` unmet; insecure, NFS (on Linux also CIFS, SMB2, SMB, 9p, AFS and any FUSE mount, local FUSE included; on macOS also smbfs, afpfs, webdav and any non-local mount) or newer-schema state or accounting dirs; a pool's `memory` or a `[providers.*]` table in the macOS build | fix config |
+| 78 `EX_CONFIG` | invalid config file; host-only key in a repo file; `min_version` unmet; insecure, NFS (on Linux also CIFS, SMB2, SMB, 9p, AFS and any FUSE mount, local FUSE included; on macOS also smbfs, afpfs, webdav and any non-local mount) or newer-schema state or accounting dirs; a pool's `memory`, a built-in `[providers.*]` table (`ssh`, `runpod`, `sprites`) in the macOS build, or a plugin table there without `[host] experimental_remote` | fix config |
 | 124 | `wait`: job still running; or a local run ended by its time limit (`pools.<p>.timeout`, `run --timeout`, 6.4) | `wait`: call it again; a run: the command took too long, raise the limit or fix the command |
 
 A remote problem surfaces only as local fallback, 69 or 75 (8.2). An internal error or panic
@@ -241,15 +252,17 @@ only (repo: 78). **narrowable**: others may only narrow it (widening: 78 in a fi
 | --- | --- | --- | --- |
 | `[host]` except `state_dir`, `poll` | host | — | — |
 | `host.state_dir` / `host.poll` | host | `BITC_DIR`, `--state-dir` / `BITC_POLL` (≥ 100ms) | replaces |
-| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` | host | — | — |
+| `slots`, `memory`, `groups`, `groups.<g>.units`, `[priority]` (including `aging`) | host | — | — |
 | `pools.<p>.groups_max.<g>` | host | `--units <g>=<k>` may not ask for more; `<g>` must be in the pool's `groups`, the value `1..groups.<g>.units` (else 78 naming the key) | — |
 | `[defaults] wait`, `pools.<p>.wait` | host, narrow=min | repo `wait`, `--wait` | minimum |
 | `pools.<p>.timeout` (a duration above 0; unset: no limit) | host, narrow=min | `--timeout` (a local run only) | minimum, unset counting as infinite |
+| `pools.<p>.container` (`image`, `runtime`, `mounts`, `cpus`, `memory`; 6.4) | host | — (a repo file: 78) | — |
 | `pools.<p>.providers` | host, narrow=exclude | repo `providers_exclude`, `BITC_PROVIDER=local`, `--local`, `--provider` | host order; removals only |
 | `pools.<p>.remote_limits.timeout` | host, narrow=min | repo `[pools.<p>.remote] timeout` | minimum |
 | `[remote_limits]`, `pools.<p>.remote_limits.size`, `[providers.*]`, `[compat]`, `[[repos]]`, `[test]` | host | — | — |
 | `providers.<t>.fallback_until` | host, narrow=boundary | — (a repo file, env or flag: 78; a repo file's line is `providers.<t>.fallback_until: host-only key`) | host value, never later than the provider's declaration |
 | `providers.<t>.send_env` | host-only | — (a repo file, env or flag: 78; a repo file's line is `providers.<t>.send_env: host-only key`) | host value (`none`, `forwarded` or `forced`) |
+| `providers.<t>.pod_env` | host-only | — (a repo file, env or flag: 78; a repo file's line is `providers.<t>.pod_env: host-only key`) | host value |
 | `providers.<t>.plugin` (`path`, `sha256`, `env_pass`, `secret_files`), core `sizes` of a plugin type | host | — (a repo file: 78; its line is `providers.<t>.plugin: host-only key`) | host value |
 | `[detach]` | host | `wait --timeout` | flag replaces |
 | `[vars]`; `env`, `env_default` (defaults and pools) | project | repo | key by key, **host wins** |
@@ -288,8 +301,9 @@ and a test fails when a tag, the reference and this table disagree.
 | `host.experimental_remote` (remote providers' opt-in, 5.8) | `false` | host |
 | `defaults.slots` / `defaults.wait` (pools inherit both) | `1` / `10m` | host / narrowable |
 | `pools.<p>.memory`, `groups` / `providers` | none / `["local"]` | host / narrowable |
+| `pools.<p>.container.image` / `runtime`, `mounts`, `cpus`, `memory` | required when the table is set / `docker`, `[]`, none, none (no limit unless set) | host |
 | `pools.<p>.on_signal`, `refuse`, hooks; hook `timeout`, `refuse_exit` | `terminate`, none, none; `60s`, `[64]` | project |
-| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` | `9m` (fits a 10-minute tool cap) / `[]` | host |
+| `detach.wait_timeout` / `priority.high_cwd_contains`, `high_cwd` / `priority.aging` | `9m` (fits a 10-minute tool cap) / `[]` / `5m` (`0s`: off) | host |
 | `remote_limits.worktrees`, `forward_env_allow`, `forward_env_force` / `on_failure` | `[]` (nothing goes remote) / `next` (`stop`: fail) | host |
 | `pools.<p>.remote_limits.size.<type>` / `.timeout` | unset = ineligible for that provider / `90m` | host / narrowable |
 | `providers.<t>.name_prefix`, `daily_usd`, `max_live`, `launch_wait`, `start_timeout` | `bitc`, required, `2`, `5m`, `20m` | host (core, 8.5) |
@@ -353,9 +367,13 @@ is a regular file and reads at most 64 bytes; it never creates the dir. With no 
 type configured (for example after its `[providers.<type>]` table was deleted), `bitc doctor`
 prints `warn remote: <type>: an earlier version's run may have left paid resources ...` and
 `bitc sweep` prints the same hint on stderr, since nothing configured can sweep it. The key is
-host-only (a repo file setting it is 78) and no `BITC_*` variable sets it. On a darwin build the
-platform refusal of every provider (1) applies instead. With the flag set, remote providers behave
-as described in 8, `bitc config check` passes and `bitc doctor` prints
+host-only (a repo file setting it is 78) and no `BITC_*` variable sets it. The opt-in applies on
+every OS: on a darwin build an exec plugin `[providers.<type>]` table (the one remote provider that
+build runs, 1) needs the flag too, with the same message and cleanup line. The built-in `ssh`,
+`runpod` and `sprites` tables are refused for the platform there (1) with or without the flag, and
+when both apply the opt-in refusal is listed first, then the platform line for each built-in table
+(a darwin build lists no opt-in refusal for a built-in table alone). With the flag set, remote
+providers behave as described in 8, `bitc config check` passes and `bitc doctor` prints
 `warn remote: experimental_remote is on`.
 
 **Sprites jobs are refused in this release.** Any `[providers.sprites]` table, or a pool whose
@@ -418,8 +436,11 @@ group, not a pool`.
    `running` ticket SIGKILL `-pgid` if its leader still matches `leader_start`, else every process
    of that pgid started since the hold; unlink; print `bitc: reaped orphaned <pool> job <job>
    (supervisor died)`); **priority** (a normal ticket waits while the pool has a live high ticket,
-   waiting or running; per pool, never per group); **queue** (eligible iff its `(class,
-   timestamp)` position < free slots); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
+   waiting or running, or a legacy high marker; per pool, never per group; a normal ticket that
+   has waited `priority.aging` (default `5m`, `0s` off, scaled by `[test] time_scale`) is aged and
+   skips this step); **queue** (eligible iff its `(effective class, wait start, name)` position <
+   free slots; a high ticket and an aged normal ticket are both effective class 0, so they queue by
+   when each began to wait); **slot** (lowest free `slot.<i>.lock`, i = 1..N); **groups**
    (`g` is busy if an older live ticket of any consumer pool lists it in `group_wait`, else take
    `units` free `groups/<g>/unit.<j>.lock`, j = 1..k; all or none, setting `group_wait` on failure,
    cleared on admission or another failure cause); **compat locks** (12); **memory** (pools with
@@ -442,7 +463,10 @@ From the caller's env: `[defaults].env_unset`, `[defaults].env`; pool `env_defau
 only), `env`, `env_unset`; `env` hook output; then `BITC_POOL`, `BITC_SLOT` (`<pool>.<i>`, i in
 1..N, an "inside a slot" guard), `BITC_HOLD` (`<pool>:<ticket>:<token>`), `BITC_JOB` (job name),
 `BITC_DIR` (absolute). Host and repo values merge per 5.3 first. Nothing project-specific is built
-in.
+in. A pool with `container` (6.4) passes the container only `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and
+`TZ` of the caller's env, the pool's `env`, `env_default` and `env_unset` as above, the `env` hook's
+output, and `BITC_POOL`, `BITC_SLOT`, `BITC_JOB`; not `BITC_HOLD` or `BITC_DIR`, and nothing else
+of the caller's env.
 
 ### 6.4 Running the command
 
@@ -468,6 +492,49 @@ in.
   signal that arrives first (including under `forward-and-wait`) or after wins with its `128+N`.
   A command's own 124 has `outcome = "command-failed"` and no such line. A remote run has no such
   limit (8.2: `remote_limits.timeout`).
+- **Container** (`pools.<p>.container = { image, runtime = "docker", mounts, cpus, memory }`, host
+  file only; docs/containers.md): the admitted command runs as `docker run --rm --init -i
+  --name bitc-<ticket> --label bitc.job=<job> --label bitc.pool=<p> --label bitc.state=<hash> --label
+  bitc.ticket=<ticket> --cidfile <state>/containers/<ticket>.cid --mount <work tree> ... --workdir
+  <cwd> [--cpus N] [--memory BYTES] --env-file <state>/containers/<ticket>.env <image> <argv>` as
+  the run's child, so
+  admission, slots, groups, FIFO, the time limit, signals and the exit status are those of any
+  local run: the status is the command's. The name is unique per run (the ticket id; `--name` is
+  the caller's and may be shared by runs going at once, so the job is only the `bitc.job` label),
+  and nothing is removed by name: a removal goes by the container id docker wrote to the
+  `--cidfile` (none there: no container of this run, none removed), the sweep by the id it listed.
+  The work tree (with no work tree, the cwd) is mounted
+  at the same path and is the working directory; `-i` gives the command bitc's stdin (`-it` on a
+  TTY); the environment is the minimal one of 6.3, written by bitc to the 0600 env file (a value
+  with a line break is 78) and never on argv; the file is removed when the run ends (and by the
+  guard if bitc is killed). `--timeout`, `pools.<p>.timeout`, `cancel` and
+  INT/TERM/HUP end the run as above and then bitc runs `docker rm -f <id>`, also when it
+  sends SIGKILL after `grace`, because killing the docker CLI does not stop its container (without
+  a TTY the CLI proxies the TERM to the container; with one it does not). A
+  guard process (`bitc __container-guard`, its own session, `fd 3` the read end of a pipe bitc
+  holds, the way the macOS plugin shim finds bitc dead) removes the container (by the id in the
+  cidfile) when that pipe
+  closes without bitc having said `done`: a SIGKILLed bitc on Linux and macOS. A container whose
+  `bitc.state` label is this state dir's hash and whose `bitc.ticket` names no held ticket is an
+  orphan: the next admission of a container pool (note `bitc: removed orphaned container <name>
+  (its run is gone)`) and `bitc sweep` (`swept container <name> (its run is gone)`; `--dry-run`
+  lists) remove it, and never a live run's, another state dir's or an unlabelled one. The
+  runtime CLI missing from PATH is 69 before admission (`bitc: <pool>: container runtime "docker"
+  not found on PATH ...`); `docker run` exiting 125 without having written its `--cidfile` is a
+  failure before the command started: `bitc: <pool>: docker could not start the container ...`,
+  69, `outcome = "unavailable"`. A 125, 126 or 127 once the container exists is the command's
+  (a 125 can still be docker's own start failure; it is not told apart). Only a full 64-hex id
+  counts (the listing is `docker ps -a --no-trunc`); a ticket path that cannot be checked for any
+  reason but ENOENT keeps its container. The docker CLI, its removals, the guard and `bitc sweep`
+  run with bitc's own environment (one daemon); the pool env and hook output are the container's
+  only. A container env value with a line break, a NUL, invalid UTF-8 or 64 KiB or more is 78
+  naming the key. A sweep error (the pools dir cannot be read or the listing fails) aborts the
+  sweep and deletes nothing; a removal that fails stops it there: containers removed before it stay
+  removed, nothing more is deleted, not even a cidfile or env file. `bitc sweep` says `container
+  sweep aborted: <why>`, finishes the rest of its work and exits 69; an admission goes on. An orphan removed by an
+  admission is a `container-reaped` history event, the job from the `bitc.job` label.
+  `container` with a `wrap` hook, an unknown runtime, a bad `image`, `cpus`, `memory` or `mounts`
+  entry is 78.
 - **End of hold:** `post_run`; group stragglers SIGTERM then SIGKILL after `grace`; unlock all,
   unlink ticket, drop reservation, history `end`, return the command's code (`128+N` if it died of
   signal N).
@@ -1366,8 +1433,38 @@ costs and leaks nothing, so no rail applies. Hooks run only here.
 CPU pods; the first remote provider and the only one in M2. Caps: all four. Keys: `image` (needs
 `sh` and curl, wget, apt or apk) and `sizes` required; `api_base` (`https://api.runpod.io`),
 `proxy_domain` (`proxy.runpod.net`), `cloud` (`SECURE`), `disk` (`40GiB`), `port` (`8090`);
-optional `data_center`. `Endpoints` = `api_base` and `*.<proxy_domain>`. M2 mounts no network
+optional `data_center` and `pod_env`. `Endpoints` = `api_base` and `*.<proxy_domain>`. M2 mounts no network
 volume (caches: 16.1).
+
+- **`pod_env`** (host file only; a repo file that sets it is 78): `pod_env = { NAME = "value" }`
+  adds variables to the pod env at create, for the pod's own tooling (a package mirror's cache
+  directory, say). At most 16 entries. A name matches `^[A-Z][A-Z0-9_]{0,63}$` and is none of
+  `PATH`, `HOME`, `SHELL`, `USER`, `PUBLIC_KEY`, `JUPYTER_PASSWORD`, `WGETRC`, `XDG_CONFIG_HOME`, `IFS`,
+  `SYSTEM_WGETRC`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `SSLKEYLOGFILE`, `GLIBC_TUNABLES`,
+  `HOSTALIASES`, `RES_OPTIONS`, `TMPDIR`, `ENV`, `BASH_ENV`, `LOCALDOMAIN` or `PS4`, and does not
+  start with `BITC_`, `RUNPOD_`, `LD_`, `SSH_`, `SSL_`, `GIT_`, `GO`, `CGO_`, `CURL_` or `MALLOC_`
+  nor end with `_PROXY`. The last group (from `XDG_CONFIG_HOME` on, with `MALLOC_`) is refused because those
+  names change how the start stub's shell, git, curl, OpenSSL, the C library or the resolver
+  (`LOCALDOMAIN`, `RES_OPTIONS`, `HOSTALIASES`) behave before the agent clears the environment. A
+  value is a string of at most 256 bytes with no control character (0x00-0x1f, 0x7f) and no `{{`
+  (so it cannot reference a RunPod account secret). A refusal is 78 and names the key, never the value;
+  `bitc config explain` lists the names with the value `<redacted>`. The entries go into the create
+  body's env before the keys below, which they cannot override (the `BITC_` refusal keeps
+  `BITC_OWNER`, the ownership tag, and the other `BITC_*` env keys out of reach; the name prefix
+  and install id are in the pod name, which `pod_env` cannot touch). A value also joins the
+  run's redaction list when its name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `AUTH` or `CRED`
+  (matched on the upper-case name) and it is at least 8 bytes long. Any other value joins only
+  when it is at least 16 bytes long and does not start with `/`. A shorter value stays out, and so
+  does a short or path-like plain value (`1`, `bfloat16`, `/cache/hf`): as a pattern it would
+  rewrite those strings in every history line and status output, and `redact.Env` drops each env
+  entry that contains a pattern. The name match is a substring match, so `TOKENIZERS_PARALLELISM`
+  (`false`) and `MAX_TOKENS` (`4096`) match too; the 8-byte floor keeps such flags and counts out,
+  and generated credentials are far longer. The trade-off is deliberate: a hand-typed credential
+  under 8 bytes (a short PIN, say) is not masked. That is accepted because the redaction is
+  defence in depth only: no bitc output prints a `pod_env` value, and the job never sees one.
+  The empty value never joins. The entries are the pod's environment, not the job's: the agent
+  builds the job env from the spec alone (8.4), so no `pod_env` entry reaches the command, its setup steps or its
+  services. The create body stays under its 100 KiB check with them counted.
 
 - **API:** REST v2 only (`POST /v2/pods`, `GET /v2/pods`, `GET/DELETE /v2/pods/{id}`, billing for
   `Spend`); create bodies under 100 KiB, checked before sending.
@@ -1379,7 +1476,8 @@ volume (caches: 16.1).
 - **Fallback CPU types:** `sizes.<k>` is `{cpu_type, vcpu, usd_per_hour}`, optionally with
   `fallback = [{cpu_type, vcpu, usd_per_hour}, ...]`: one to four tables, each with exactly those
   three keys, `vcpu >= 1`, `usd_per_hour > 0`, and a `cpu_type` that is not the size's own nor
-  another entry's (else exit 78 naming `sizes.<k>.fallback[i]`). A create tries the preferred type,
+  another entry's (else exit 78 naming `sizes.<k>.fallback`, with the entry's index `[i]` when one
+  entry is at fault). A create tries the preferred type,
   then each fallback in order, **only** on the no-capacity answer (400 with capacity text); any
   other answer (401/402/403, other 400, 413, 422, 429, 5xx, a network error) ends the create as it
   does for a one-type size. When every type is out of capacity the result is the same transient
@@ -1566,11 +1664,66 @@ Each is a `changed` row in `behaviours.toml`; they are listed in 15.
   to local or retries; signals stay absorbed through all cleanup and cut the create-retry wait short.
 - Sweep tears down only resources with this install's owner tag; others need `--foreign` (legacy
   deleted any pool pod past timeout + 15 min, account-wide).
-- The host sampler is dropped (`status --json` from a timer replaces it).
+- The host sampler is dropped (`status --json` from a timer replaces it; see [status-timer.md](status-timer.md)).
 - State lives in `~/.local/state/bitc` (`$XDG_STATE_HOME/bitc`), never in a cache dir (legacy kept it
   under the cache dir, which cache cleaners may wipe).
 - Internal errors (bitc's own bugs) exit 69 with `bitc: internal error: <msg>` (legacy:
   unspecified); 75 is only for a genuine wait-and-retry.
+
+### 12.2 A shell pool on one lock file (`[compat.flock]`, time-boxed)
+
+Spec 12 covers a legacy pool of one lock file per slot. A shell pool built on ONE lock file
+(`flock heavy.lock cmd`, with a gate and slot files for its `run` and `bench` callers) is not
+covered by it. `[compat.flock.<pool>]` (host table under `[compat]`, keyed by pool name as
+`compat.groups` is keyed by group name; it needs `[compat] legacy_dir` like the rest of `[compat]`)
+makes bitc, live shell holders and bare `flock heavy.lock cmd` callers exclude each other. Keys,
+`lock` (the lock file), `gate` (the turnstile file) and `slot` (a template naming slot file i,
+`{n}` is the slot number: `slot = "/p/heavy.slot{n}"`) are required, and `exclusive` (boolean,
+default false) picks the mode below. All are host-only. Paths must be absolute, the
+template must contain `{n}`, `lock` and `gate` must differ, and the key must name a pool the host
+file declares (else 78). A pool needs its own entry, so a pool that shares the shell pool (a bench
+beside a `heavy`) is listed with the same files. Pools that share one slot template contend for
+the same slot files by index (the pool's slot i is always slot file i), so every normal pool of a
+template should have as many `slots` as the shell pool has slot files.
+
+- A normal pool (`exclusive` false or unset) takes, in this order and each without blocking:
+  `gate` shared, `lock` shared (then lets go of `gate`: a normal run only passes the turnstile),
+  and slot file i exclusive (replacing the spec 12 `locks/<pool>.<i>.lock`). A held slot file sends
+  bitc to the next slot, as in spec 12. The shell `run` script takes the gate exclusive for an
+  instant and drops it before it takes the lock shared; bitc's shared try is compatible with that,
+  and a bitc attempt that meets the instant fails once with `legacy pool: <gate> busy` and retries
+  (under `--wait 0s` that one attempt is the whole call and ends 75).
+- An exclusive pool (`exclusive = true`, like a bench) takes `gate` exclusive, then `lock`
+  exclusive, and holds both for the hold; it takes no slot file. The mode is the key alone: it does
+  not depend on the pool's `groups`, on `--units` or on a group's size. There is no inference from
+  group sizing.
+- All of it happens inside the admission attempt under `admit.lock`, with try-locks only. If the
+  gate or the lock is busy the attempt fails with `legacy pool: <path> busy`; bitc keeps nothing
+  between attempts, so it neither blocks a shell caller while it waits nor deadlocks against one,
+  and at the pool's wait it ends `STARVED <pool> (legacy pool: <path> busy)` (75), the same as a
+  busy spec 12 slot. A waiting bitc exclusive pool holds no gate while it waits, so a steady
+  stream of shell runs can starve it to its wait (the shell bench holds the gate while it waits).
+  When an exclusive pool fails on the gate or the lock it keeps its claim on the groups it lists
+  (`group_wait`, spec 6.2), so newer bitc consumers of those groups back off. A normal
+  `[compat.flock]` pool that shares none of the exclusive pool's groups is not held back and can
+  starve it (so can a stream of runs against an exclusive pool that lists no group): give the
+  exclusive pool the group its sharing pools use, as a bench takes `cpu` beside `heavy`. The claim
+  also holds back newer non-flock consumers of those groups while the exclusive pool waits on
+  shell holders, for up to its wait.
+- Status and doctor do not show shell holders of a `[compat.flock]` pool: `status` counts the pool
+  from bitc's own holds, and the legacy-holder lists read only `<legacy_dir>/locks`. A long wait on
+  such a pool is explained by the `STARVED ... (legacy pool: <path> busy)` line, not by status.
+- The files are opened read-write and created 0600 when missing, without following a symlink, as
+  every bitc lock file is. Use plain files owned by the user who runs bitc: a symlink or a file
+  that user cannot open read-write makes the run fail with `admission: open <path>` (69), and a
+  file bitc created is not writable by other users' shell callers.
+- Priority markers are not mirrored to shell callers (their pool has no priority lane). A bitc
+  exclusive run started inside a hold of the same flock files is a different process and cannot be
+  admitted (it waits for the hold that waits for it), as it could not in the shell.
+- Release is orderly (slot file, lock, gate); the kernel releases all of them if bitc dies.
+
+Remove `[compat.flock]` when the last shell caller of the lock file has moved to bitc, and in any
+case together with `[compat]` (12), a week after M1 exit; this subsection and its code go with it.
 
 ## 13. Repository layout and release
 

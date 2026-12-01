@@ -94,7 +94,7 @@ func Acquire(ctx context.Context, r Request) (*Hold, error) {
 		}
 	}
 	me, err := newTicket(r.Layout, r.Pool.Name, Ticket{Pid: os.Getpid(), Start: self.Start, Argv: r.Argv,
-		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token})
+		Cwd: r.Eff.Cwd, Job: r.Job, Class: class, Nested: a.samePool, Depth: a.depth, Inherited: a.inherited, Units: units, State: "waiting", Token: token}, now())
 	if err != nil {
 		return nil, exit.Unavailablef("cannot create a ticket: %v", err)
 	}
@@ -204,8 +204,12 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		return false, reason, a.me.write()
 	}
 
+	// A normal ticket that has waited priority.aging queues as a high ticket does: by arrival.
+	meFile := TicketFile{Name: a.me.name, Pool: a.me.pool, T: a.me.t}
+	myClass := effectiveClass(a.r.Eff, now, a.me.t)
+
 	// priority: a normal ticket waits while the pool has a live high ticket (per pool)
-	if a.me.t.Class == 1 && !a.samePool {
+	if myClass == 1 && !a.samePool {
 		for _, t := range tickets {
 			if t.Name != a.me.name && t.T.Class == 0 {
 				return fail("priority lane", nil)
@@ -237,7 +241,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		case t.T.Nested:
 		case t.T.State == "running":
 			running++
-		case t.Name < a.me.name:
+		case QueueBefore(a.r.Eff, now, t, meFile):
 			pos++
 		}
 	}
@@ -247,6 +251,27 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 			return fail("queue", nil)
 		}
 		return fail("", nil)
+	}
+
+	// [compat.flock]: the shared gate and lock first (spec 12.2), before any slot is tried
+	flockExcl := false
+	if a.compat != nil && a.compat.HasFlock(a.pool.Name) {
+		flockExcl = a.compat.FlockExclusive(a.pool.Name)
+		rel, busy, ok, err := a.compat.TryFlock(a.pool.Name, flockExcl)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok {
+			// A waiting exclusive pool keeps its claim on its groups, as a group-busy failure
+			// would: newer bitc consumers of them back off (spec 6) so a stream of bitc runs
+			// cannot starve it. The claim holds no lock, so nothing blocks a legacy caller.
+			var claim []string
+			if flockExcl {
+				claim = a.claimGroups()
+			}
+			return fail("legacy pool: "+busy+" busy", claim)
+		}
+		a.releases = append(a.releases, rel)
 	}
 
 	// slot: lowest free slot.<i>.lock (with [compat], slot i also needs the legacy slot i lock)
@@ -260,7 +285,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 			sl.Close()
 			continue
 		}
-		if a.compat != nil {
+		if a.compat != nil && !flockExcl { // an exclusive flock pool takes the whole lock, not a slot file
 			rel, ok, err := a.compat.TrySlot(a.pool.Name, i)
 			if err != nil || !ok {
 				_ = sl.Unlock()
@@ -269,7 +294,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 					return false, "", err
 				}
 				if legacyBusy == "" {
-					legacyBusy = fmt.Sprintf("%s.%d", a.pool.Name, i)
+					legacyBusy = a.legacySlotName(i)
 				}
 				continue
 			}
@@ -357,15 +382,66 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 	return a.admitted(now)
 }
 
+// Aged reports whether t is a normal ticket that has waited priority.aging as of now (aging
+// scaled by [test] time_scale; 0 turns aging off). An aged ticket queues as a high one does.
+func Aged(e *config.Effective, now time.Time, t Ticket) bool {
+	aging := e.Scale(e.Priority.Aging)
+	return t.Class == 1 && aging > 0 && now.UnixNano()-t.WaitStarted >= int64(aging)
+}
+
+// effectiveClass is t's class in the queue: 0 for a high or an aged ticket, else its own.
+func effectiveClass(e *config.Effective, now time.Time, t Ticket) int {
+	if Aged(e, now, t) {
+		return 0
+	}
+	return t.Class
+}
+
+// QueueBefore reports whether a queues ahead of b as of now: the order is (effective class,
+// WaitStarted, name). Admission and status both order tickets by it.
+func QueueBefore(e *config.Effective, now time.Time, a, b TicketFile) bool {
+	ac, bc := effectiveClass(e, now, a.T), effectiveClass(e, now, b.T)
+	switch {
+	case ac != bc:
+		return ac < bc
+	case a.T.WaitStarted != b.T.WaitStarted:
+		return a.T.WaitStarted < b.T.WaitStarted
+	}
+	return a.Name < b.Name
+}
+
 func (a *admission) admitted(now time.Time) (bool, string, error) {
 	a.me.t.State, a.me.t.Slot, a.me.t.Groups, a.me.t.GroupWait = "running", a.slot, a.units, nil
 	a.me.t.HoldStarted = now.UnixNano()
 	return true, "", a.me.write()
 }
 
+// claimGroups are the groups this attempt would take that no ancestor already holds, sorted.
+func (a *admission) claimGroups() []string {
+	var out []string
+	for g := range a.pool.Groups {
+		if !contains(a.inherited, g) {
+			out = append(out, g)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// legacySlotName names the legacy file behind slot i in a "legacy pool: <name> busy" reason: the
+// slot file of a [compat.flock] pool, else <pool>.<i>.
+func (a *admission) legacySlotName(i int) string {
+	if a.compat != nil && a.compat.HasFlock(a.pool.Name) {
+		return a.compat.FlockSlotFile(a.pool.Name, i)
+	}
+	return fmt.Sprintf("%s.%d", a.pool.Name, i)
+}
+
+// releaseHeld lets go of the legacy locks last taken first (slot file, then lock, then gate),
+// then the bitc locks.
 func (a *admission) releaseHeld() {
-	for _, rel := range a.releases {
-		rel()
+	for i := len(a.releases) - 1; i >= 0; i-- {
+		a.releases[i]()
 	}
 	a.releases = nil
 	for _, l := range a.held {

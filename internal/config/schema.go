@@ -59,6 +59,17 @@ type poolSchema struct {
 	OnSignal         *string                 `toml:"on_signal" bitc:"project,default=terminate"`
 	Hooks            *hooksSchema            `toml:"hooks" bitc:"project"`
 	Remote           *poolRemoteSchema       `toml:"remote" bitc:"repo"`
+	// Container runs the pool's local commands in a docker container (docs/containers.md). Host
+	// file only: an image and its mounts decide what the command can reach.
+	Container *containerSchema `toml:"container" bitc:"host"`
+}
+
+type containerSchema struct {
+	Image   *string  `toml:"image" bitc:"host,required"`
+	Runtime *string  `toml:"runtime" bitc:"host,default=docker"`
+	Mounts  []string `toml:"mounts" bitc:"host,default=[]"`
+	Cpus    any      `toml:"cpus" bitc:"host"`
+	Memory  *string  `toml:"memory" bitc:"host"`
 }
 
 type poolRemoteLimitsSchema struct {
@@ -73,6 +84,7 @@ type groupSchema struct {
 type prioritySchema struct {
 	HighCwdContains []string `toml:"high_cwd_contains" bitc:"host,default=[]"`
 	HighCwd         []string `toml:"high_cwd" bitc:"host,default=[]"`
+	Aging           *string  `toml:"aging" bitc:"host,default=5m"`
 }
 
 type detachSchema struct {
@@ -102,6 +114,16 @@ type compatSchema struct {
 	HoldEnv    string            `toml:"hold_env" bitc:"host"`
 	NamePrefix string            `toml:"name_prefix" bitc:"host"`
 	Groups     map[string]string `toml:"groups" bitc:"host"`
+	// Flock names, per pool, the files of a shell pool built on one lock file (spec 12.2).
+	Flock map[string]*compatFlockSchema `toml:"flock" bitc:"host"`
+}
+
+type compatFlockSchema struct {
+	Lock string `toml:"lock" bitc:"host,required"`
+	Gate string `toml:"gate" bitc:"host,required"`
+	Slot string `toml:"slot" bitc:"host,required"`
+	// Exclusive makes the pool take the gate and the lock exclusive for its whole hold (a bench).
+	Exclusive bool `toml:"exclusive" bitc:"host,default=false"`
 }
 
 type testSchema struct {

@@ -12,10 +12,10 @@ import (
 
 // sprRefusal is the whole refusal line for any [providers.sprites] table or pool naming sprites,
 // on every path but a cleanup (sweep, doctor --remote: SPR2).
-const sprRefusal = "bitc: Sprites jobs are refused in this release: their network policy does not restrict " +
-	"egress yet, and a job would receive the forwarded environment and the deploy key. `bitc sweep` can " +
-	"still clean up Sprites left by 0.1.0 (see https://github.com/Exploded-views/bitc/issues/6 and " +
-	"https://github.com/Exploded-views/bitc#known-issues)."
+const sprRefusal = "bitc: Sprites jobs are refused in this release: the network policy bitc sets is now " +
+	"correct (it ends in a deny-all rule), but enabling Sprites jobs is still tracked in " +
+	"https://github.com/Exploded-views/bitc/issues/6. `bitc sweep` can still clean up Sprites left by " +
+	"0.1.0 (see https://github.com/Exploded-views/bitc#known-issues)."
 
 // sprEnv: an EX sandbox (host files written whole) plus a sprites fake, a token file and a deploy
 // key file, both unreadable (the token mode 000, the key 040): a refusal that reads or checks

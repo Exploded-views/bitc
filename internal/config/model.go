@@ -122,6 +122,7 @@ type Pool struct {
 	RemoteSize       map[string]string // provider type -> size key
 	RemoteTimeout    time.Duration
 	Remote           *PoolRemote // repo [pools.<p>.remote], nil if absent
+	Container        *Container  // host [pools.<p>.container]: run local commands in a container, nil if absent
 }
 
 type Hooks struct {
@@ -162,6 +163,9 @@ type Group struct {
 type Priority struct {
 	HighCwdContains []string
 	HighCwd         []string
+	// Aging is how long a normal ticket waits before it queues with the high tickets by arrival
+	// time (priority.aging); 0 turns aging off.
+	Aging time.Duration
 }
 
 type Detach struct{ WaitTimeout time.Duration }
@@ -321,6 +325,17 @@ type Compat struct {
 	HoldEnv    string
 	NamePrefix string
 	Groups     map[string]string // bitc group -> legacy lock stem
+	Flock      map[string]Flock  // pool -> one-lock-file shell pool ([compat.flock.<pool>])
+}
+
+// Flock names the files of a shell pool built on one lock file (spec 12.2).
+type Flock struct {
+	Lock string // flock(1) target of bare callers
+	Gate string // turnstile taken before Lock
+	Slot string // slot file template, "{n}" is the slot number
+	// Exclusive: the pool holds Gate and Lock exclusive and takes no slot file (a bench); default
+	// false, a normal pool.
+	Exclusive bool
 }
 
 type Test struct {

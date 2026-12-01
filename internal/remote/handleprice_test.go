@@ -15,10 +15,13 @@ import (
 // one stderr line names what happened.
 func TestAdoptHandleRestatesTheEstimateAtTheCreatedPrice(t *testing.T) {
 	var buf bytes.Buffer
-	j := &Job{Type: "runpod", Stderr: &buf, Spec: &provider.JobSpec{Expiry: time.Now().Add(time.Hour)}, Estimate: 300_000}
+	expiry := time.Now().Add(time.Hour)
+	j := &Job{Type: "runpod", Stderr: &buf, Spec: &provider.JobSpec{Expiry: expiry}, Estimate: 300_000}
+	hi := config.Micros(float64(200_000) * time.Until(expiry).Hours()) // the span only shrinks, so these bracket the call
 	j.adoptHandle(provider.Handle{ID: "pod1", USDPerHour: 200_000, Note: `size cpu8: no capacity for cpu3c, created on cpu3g`})
-	if j.Estimate < 199_000 || j.Estimate > 200_000 {
-		t.Errorf("estimate %d, want the created type's price for the span (about 200000)", j.Estimate)
+	lo := config.Micros(float64(200_000) * time.Until(expiry).Hours())
+	if j.Estimate < lo || j.Estimate > hi {
+		t.Errorf("estimate %d, want the created type's price for the span, within [%d, %d]", j.Estimate, lo, hi)
 	}
 	if got := buf.String(); got != "bitc: runpod: size cpu8: no capacity for cpu3c, created on cpu3g\n" {
 		t.Errorf("stderr %q", got)
