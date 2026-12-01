@@ -28,7 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The one-entry `data_center` key in `[providers.runpod]` is now checked like each `data_centers`
   entry (`[A-Z0-9][A-Z0-9-]{1,31}`); a value outside that shape is a config error (exit 78)
-  instead of a create that RunPod refuses ([#7](https://github.com/Exploded-views/bitc/issues/7)).
+  instead of a create that RunPod refuses. This includes `data_center = ""`, which used to mean
+  unset: remove the key instead ([#7](https://github.com/Exploded-views/bitc/issues/7)).
 
 ## [0.1.6] - 2026-12-01
 
