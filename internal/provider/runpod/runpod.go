@@ -59,9 +59,12 @@ func (p *Provider) Info() provider.Info {
 		Endpoints: []string{p.set.APIBase, p.set.ProxyDomain}, Arch: []string{"amd64"}}
 }
 
+// price is what a size can cost per hour: the dearest type of its chain, because the type a pod
+// was created on is not in its name and a create may land on any of them. An unknown size key
+// gets the highest price of all.
 func (p *Provider) price(size string) config.Micros {
 	if z, ok := p.set.Sizes[size]; ok {
-		return z.USDPerHour
+		return z.Worst()
 	}
 	return p.set.highest()
 }
@@ -73,18 +76,18 @@ func (p *Provider) Preflight(_ context.Context, j *provider.JobSpec) error {
 	return nil
 }
 
-// Estimate is price x (E - now) (spec 8.3).
+// Estimate is price x (E - now) (spec 8.3), at the dearest CPU type the size could be created on:
+// it runs before the create, so the cap check must hold for any type the create may land on.
 func (p *Provider) Estimate(_ context.Context, j *provider.JobSpec) (config.Micros, error) {
 	return config.Micros(float64(p.price(j.SizeKey)) * time.Until(j.Expiry).Hours()), nil
 }
 
 // createBody is the POST /v2/pods body (spec 8.7); under 100 KiB, checked before sending.
-func (p *Provider) createBody(j *provider.JobSpec, as agent.Spec) (map[string]any, error) {
+func (p *Provider) createBody(j *provider.JobSpec, as agent.Spec, z CPU) (map[string]any, error) {
 	enc, err := as.Encode()
 	if err != nil {
 		return nil, err
 	}
-	z := p.set.Sizes[j.SizeKey]
 	env := make(map[string]string, len(p.set.PodEnv)+8)
 	for k, v := range p.set.PodEnv { // first: the keys below are the provider's own, and BITC_ and RUNPOD_ names never get here
 		env[k] = v
@@ -134,13 +137,38 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 	if !as.Unprivileged || as.TestRoot == "" { // a fake pod binds any free loopback port
 		as.Port = p.set.Port
 	}
-	body, err := p.createBody(j, as)
-	if err != nil {
-		return provider.Handle{}, err
-	}
-	code, resp, err := p.api.do(ctx, "POST", "/v2/pods", body)
-	if err != nil {
-		return provider.Handle{}, &provider.ErrTransient{Why: "create: " + err.Error()}
+	chain := p.set.Sizes[j.SizeKey].Chain()
+	var code int
+	var resp []byte
+	var used CPU
+	var note string
+	for i, c := range chain {
+		body, err := p.createBody(j, as, c)
+		if err != nil {
+			return provider.Handle{}, err
+		}
+		code, resp, err = p.api.do(ctx, "POST", "/v2/pods", body)
+		if err != nil {
+			return provider.Handle{}, &provider.ErrTransient{Why: "create: " + err.Error()}
+		}
+		used = c
+		// Only a no-capacity answer moves to the next type: any other answer (auth, ineligible,
+		// 429/5xx, a network error) ends the create here, as it does for a one-type size.
+		if noCapacity(code, resp) && i < len(chain)-1 {
+			continue
+		}
+		if noCapacity(code, resp) && len(chain) > 1 {
+			tried := make([]string, len(chain))
+			for k, t := range chain {
+				tried[k] = t.CPUType
+			}
+			return provider.Handle{}, &provider.ErrTransient{Why: fmt.Sprintf("create: size %s: no capacity for any CPU type (tried %s)",
+				j.SizeKey, strings.Join(tried, ", "))}
+		}
+		if i > 0 {
+			note = fmt.Sprintf("size %s: no capacity for %s, created on %s (%d vcpu, %s/h)", j.SizeKey, chain[0].CPUType, c.CPUType, c.VCPU, c.USDPerHour.Dollars())
+		}
+		break
 	}
 	if err := mapHTTP(code, resp, "create"); err != nil {
 		return provider.Handle{}, err
@@ -152,7 +180,7 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 	jobsMu.Lock()
 	jobs[pod.ID] = j
 	jobsMu.Unlock()
-	return provider.Handle{ID: pod.ID, Name: j.Name, ResultsURL: p.resultsURL(pod.ID)}, nil
+	return provider.Handle{ID: pod.ID, Name: j.Name, ResultsURL: p.resultsURL(pod.ID), USDPerHour: used.USDPerHour, Note: note}, nil
 }
 
 // resultsURL: https://<pod>-<port>.<proxy_domain>/v1/; with [test] http_results the loopback

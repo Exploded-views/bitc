@@ -22,7 +22,7 @@ type ledgerLine struct {
 	Event   string  `json:"event"` // launch | begin | end
 	Name    string  `json:"name"`
 	Minutes int     `json:"minutes,omitempty"`  // end: minutes since the create
-	EstUSD  float64 `json:"est_usd,omitempty"`  // the job's estimate at launch
+	EstUSD  float64 `json:"est_usd,omitempty"`  // launch: the estimate the reservation holds (the dearest type); end: the job's estimate restated at the price of the resource that was created
 	CostUSD float64 `json:"cost_usd,omitempty"` // end: what the resource cost (0 if none was created)
 	Created bool    `json:"created,omitempty"`  // end: a resource was created
 	Exit    string  `json:"exit,omitempty"`     // a code, "75", "fallback" or "interrupted"

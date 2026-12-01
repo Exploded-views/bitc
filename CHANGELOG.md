@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- RunPod sizes can list fallback CPU types. A `[providers.runpod]` size may add
+  `fallback = [{ cpu_type = "...", vcpu = N, usd_per_hour = X }, ...]` (one to four entries, each
+  with its own vcpu and price). When the preferred type has no capacity, the create tries the
+  fallbacks in order; any other error still ends the create. The cap check assumes the dearest
+  type, the ledger books the price of the type that was created, and one stderr line names the
+  size and the type ([#8](https://github.com/Exploded-views/bitc/issues/8)).
+
 ## [0.1.6] - 2026-12-01
 
 ### Added

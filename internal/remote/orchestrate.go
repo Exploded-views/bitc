@@ -178,6 +178,7 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 	if !h.Created.IsZero() {
 		j.Created = h.Created // the resource existed, and billed, since its create
 	}
+	j.adoptHandle(h)
 	j.Cleanup = append(j.Cleanup, func() {
 		tctx, c := context.WithTimeout(context.Background(), 10*time.Second)
 		defer c()
