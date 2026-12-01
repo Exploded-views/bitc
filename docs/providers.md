@@ -40,6 +40,22 @@ infrastructure failure after that point is exit 75.
 | `ssh` | a Linux machine you own, over ssh | experimental: implemented and tested against fakes and, in maintainer-run tests, a real sshd. Host setup: [ssh-host.md](ssh-host.md) |
 | exec plugin | anything, through an executable `bitc-provider-<type>` pinned by path and sha256 | experimental: [writing-a-provider.md](writing-a-provider.md), [provider-author-guide.md](provider-author-guide.md), [plugin-protocol.md](plugin-protocol.md) |
 
+## RunPod: fallback CPU types
+
+A `[providers.runpod]` size names one CPU type. When RunPod has no capacity of that type, list
+others to try in order, each with its own `vcpu` and price:
+
+```toml
+sizes = { cpu8 = { cpu_type = "cpu3c", vcpu = 8, usd_per_hour = 0.24, fallback = [
+  { cpu_type = "cpu5c", vcpu = 8, usd_per_hour = 0.30 },
+] } }
+```
+
+A fallback is tried only when the answer is "no capacity"; any other error ends the create. The
+cap check assumes the dearest type of the list, and the ledger books the type that was created.
+The list has one to four entries, each with exactly `cpu_type`, `vcpu` and `usd_per_hour` (> 0),
+and no repeated `cpu_type`. Details: [spec.md](spec.md) section 8.7.
+
 ## Extra pod environment (RunPod)
 
 `pod_env = { NAME = "value" }` in `[providers.runpod]` adds variables to the pod's environment when

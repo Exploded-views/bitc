@@ -67,7 +67,7 @@ func mapHTTP(code int, body []byte, what string) error {
 		return nil
 	case code == 0:
 		return &provider.ErrTransient{Why: what + ": network error"}
-	case code == 400 && capacityText(body):
+	case noCapacity(code, body):
 		return &provider.ErrTransient{Why: why + " (no capacity)"}
 	case code == 400 || code == 422 || code == 413:
 		return &provider.ErrIneligible{Why: why}
@@ -104,6 +104,10 @@ func apiMessage(b []byte) string {
 	}
 	return ""
 }
+
+// noCapacity is the answer to a create that failed for lack of capacity of the requested CPU
+// type: the only answer that moves a create to the next type of a size's chain.
+func noCapacity(code int, body []byte) bool { return code == 400 && capacityText(body) }
 
 func capacityText(b []byte) bool {
 	s := strings.ToLower(string(b))

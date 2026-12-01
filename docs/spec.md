@@ -1495,7 +1495,23 @@ volume (caches: 16.1).
 - **Name** (no labels on create): `<name_prefix>-<install16>-<pool>-<size>-<job8>-<E unix>`; only
   the pool may contain `-`, so it parses from both ends (pool truncated if too long). **Owner tag:**
   `BITC_OWNER` in the create env, read back by `Owner` via `GET /v2/pods/{id}`. **Pod status** is the `status` field of `GET /v2/pods[/{id}]`. **Price:**
-  `max(usd_per_hour of the size key, API cost)`; unknown size keys get the highest price.
+  `max(usd_per_hour of the size key, API cost)`; unknown size keys get the highest price. A size
+  key's `usd_per_hour` is the highest of its CPU types' (see **Fallback CPU types**).
+- **Fallback CPU types:** `sizes.<k>` is `{cpu_type, vcpu, usd_per_hour}`, optionally with
+  `fallback = [{cpu_type, vcpu, usd_per_hour}, ...]`: one to four tables, each with exactly those
+  three keys, `vcpu >= 1`, `usd_per_hour > 0`, and a `cpu_type` that is not the size's own nor
+  another entry's (else exit 78 naming `sizes.<k>.fallback`, with the entry's index `[i]` when one
+  entry is at fault). A create tries the preferred type,
+  then each fallback in order, **only** on the no-capacity answer (400 with capacity text); any
+  other answer (401/402/403, other 400, 413, 422, 429, 5xx, a network error) ends the create as it
+  does for a one-type size. When every type is out of capacity the result is the same transient
+  no-capacity error, naming the size and the types tried (so the one create retry and the next
+  provider follow as usual). The pre-create estimate and the cap check use the dearest type of the
+  chain, so a fallback never lands under a cap that did not allow it; once a pod exists, the
+  job's estimate (and with it the ledger's end line) is restated at the price of the type that was
+  created, and one stderr line names the size and the type (`bitc: runpod: size cpu8: no capacity
+  for cpu3c, created on cpu5c (8 vcpu, $0.30/h)`). A listed pod does not say which type it runs
+  on, so `List` prices it at the chain's dearest type unless the API's own cost is higher.
 - **Create body:** `image`, `cpu {id, vcpuCount}`, `cloud`, `dataCenterIds`, `disk`, `ports
   ["<port>/http"]`, `entrypoint ["/bin/sh","-c"]`, `cmd [stub]` (no other top-level key: the API refuses unknown ones with a 422), env `BITC_SPEC` (base64),
   `BITC_AGENT_SHA256`, `BITC_API_BASE` (the provider's configured API base, for self-delete), `BITC_DEADLINE`, `BITC_OWNER`, `BITC_PROVIDER_TYPE`, and the repo's deploy
