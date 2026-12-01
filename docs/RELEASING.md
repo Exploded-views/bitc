@@ -90,7 +90,9 @@ Card. There is no coverage badge: it needs a coverage service.
 8. Open a docs PR that names the new release as current: the `go install` line in `README.md` and
    its release-notes link under "Status and roadmap", and in `docs/install.md` the current-release
    link, the asset names, the download commands, the `go install` line and the
-   `bitc version --json` example (with the release's short commit).
+   `bitc version --json` example (with the release's short commit), and in `SECURITY.md` check that
+   its supported-versions section still matches the release policy (pre-1.0: `main` and the latest
+   release); it names no version, so it changes only if that policy changes.
 
 Cosign signing of `checksums.txt` comes after v1.
 
