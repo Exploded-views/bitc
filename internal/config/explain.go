@@ -28,6 +28,11 @@ func Explain(e *Effective, key string) []string {
 	add("host.poll", h.Poll)
 	add("host.memory_floor", h.MemoryFloor)
 	add("host.reservation_window", h.ReservationWindow)
+	if h.IOPressureMax > 0 {
+		add("host.io_pressure_max", h.IOPressureMax)
+	} else {
+		add("host.io_pressure_max", "unset") // 0 is the same as not set: the check is off
+	}
 	add("host.unknown_pools", h.UnknownPools)
 	add("host.grace", h.Grace)
 	add("host.max_signal_wait", h.MaxSignalWait)
@@ -47,6 +52,9 @@ func Explain(e *Effective, key string) []string {
 			add(k+".timeout", p.Timeout)
 		}
 		add(k+".memory", p.Memory)
+		if p.IOPressureMax != nil {
+			add(k+".io_pressure_max", *p.IOPressureMax)
+		}
 		for _, g := range sortedKeys(p.GroupsMax) {
 			add(k+".groups_max."+g, p.GroupsMax[g])
 		}

@@ -79,6 +79,16 @@ rows = [
   # MR: memory (bitc-only)
   { id = "MR1", task = "1.4", ported = "TestMR1_CgroupHeadroomAndReservations", desc = "available memory is the tighter of MemAvailable and cgroup headroom, minus reservations within reservation_window" },
 
+  # IO: io pressure admission (bitc-only)
+  { id = "IO1", task = "1.4", ported = "TestIO1_AboveTheMaxWaitsAndStarvesWithTheIOReason", desc = "above io_pressure_max (PSI full avg60) a run starves with (io pressure: ...); a pool's own max wins, 0 turns it off, exactly the max admits" },
+  { id = "IO2", task = "1.4", ported = "TestIO2_WaitsHoldingNothingThenAdmitsWhenPressureFalls", desc = "a run held back by IO pressure holds no slot and starts nothing, then is admitted when the pressure falls" },
+  { id = "IO3", task = "1.4", ported = "TestIO3_RefusedWaitersKeepTheirQueuePosition", desc = "waiters refused for IO pressure start nothing and keep their queue order" },
+  { id = "IO4", task = "1.4", ported = "TestIO4_UnreadablePSIAdmitsWithOneWarning", desc = "unreadable PSI admits with one warning per call; a pool without a limit never warns" },
+  { id = "IO5", task = "1.4", ported = "TestIO5_StatusShowsIOPressureAndTheSchemaAllowsIt", desc = "status shows the IO pressure line and an optional io_pressure object the schema allows; absent with no limit" },
+  { id = "IO6", task = "1.4", ported = "TestIO6_DoctorWarnsWhenPSIIsMissing", desc = "doctor warns (never fails) when PSI is missing and reports it when readable" },
+  { id = "IO7", task = "1.4", ported = "TestIO7_InvalidValueIsAConfigError", desc = "an io_pressure_max outside 0 to 100 or of the wrong type is a config error (78)" },
+  { id = "IO8", task = "1.4", ported = "TestIO8_StateProbeWaitsForAnInFlightAttempt", desc = "the state probe of the IO tests takes admit.lock, so it never reports a waiter's in-flight attempt (its brief slot lock) as an admission" },
+
   # E: environment exported to the command
   { id = "E1", task = "1.5b", ported = "TestE1_PoolEnvSetsAndUnsets", desc = "pool env sets variables (replacing inherited values) and env_unset removes them" },
   { id = "E2", task = "1.5b", ported = "TestE2_PoolEnvOverridesDefaults", desc = "a pool's env overrides the [defaults] env for the same key" },

@@ -32,6 +32,7 @@ func statusTargets() []schemaTarget {
 		{"Waiter", reflect.TypeOf(Waiter{}), sub("waiters")},
 		{"Group", reflect.TypeOf(Group{}), []string{"properties", "groups", "items"}},
 		{"Memory", reflect.TypeOf(Memory{}), []string{"properties", "memory"}},
+		{"IOPressure", reflect.TypeOf(IOPressure{}), []string{"properties", "io_pressure"}},
 	}
 }
 

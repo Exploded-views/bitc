@@ -51,6 +51,18 @@ func size(p *problems, file, key string, s *string, def Size) Size {
 	return v
 }
 
+// percent is an optional 0 to 100 float (NaN is refused).
+func percent(p *problems, file, key string, v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	if !(*v >= 0 && *v <= 100) {
+		p.addf("%s: %s = %v must be a percentage from 0 to 100", file, key, *v)
+		return nil
+	}
+	return v
+}
+
 func atLeast1(p *problems, file, key string, v *int64, def int) int {
 	if v == nil {
 		return def
@@ -151,7 +163,12 @@ func applyHost(p *problems, e *Effective, host layer, env map[string]string, cle
 		h = &hostSchema{}
 	}
 	stateBase := firstNonEmpty(env["XDG_STATE_HOME"], filepath.Join(env["HOME"], ".local", "state"))
+	ioMax := 0.0
+	if v := percent(p, f, "host.io_pressure_max", h.IOPressureMax); v != nil {
+		ioMax = *v
+	}
 	e.Host = Host{
+		IOPressureMax:      ioMax,
 		StateDir:           filepath.Join(stateBase, "bitc"),
 		Poll:               dur(p, f, "host.poll", h.Poll, 5*time.Second),
 		MemoryFloor:        size(p, f, "host.memory_floor", h.MemoryFloor, 6<<30),
@@ -430,6 +447,7 @@ func mergePools(p *problems, e *Effective, host layer, repo *layer) {
 		}
 		pool.Timeout = positiveDur(p, host.file, key+".timeout", hp.Timeout)
 		pool.Memory = size(p, host.file, key+".memory", hp.Memory, 0)
+		pool.IOPressureMax = percent(p, host.file, key+".io_pressure_max", hp.IOPressureMax)
 		if hp.Container != nil {
 			pool.Container = containerOf(p, host.file, key+".container", hp.Container)
 		}

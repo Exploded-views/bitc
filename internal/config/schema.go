@@ -25,11 +25,14 @@ type hostSchema struct {
 	Poll              *string `toml:"poll" bitc:"host,default=5s"`
 	MemoryFloor       *string `toml:"memory_floor" bitc:"host,default=6GiB"`
 	ReservationWindow *string `toml:"reservation_window" bitc:"host,default=60s"`
-	UnknownPools      *string `toml:"unknown_pools" bitc:"host,default=refuse"`
-	Grace             *string `toml:"grace" bitc:"host,default=10s"`
-	MaxSignalWait     *string `toml:"max_signal_wait" bitc:"host,default=10m"`
-	HistoryMax        *string `toml:"history_max" bitc:"host,default=50MiB"`
-	Retention         *string `toml:"retention" bitc:"host,default=14d"`
+	// IOPressureMax is the host's default for pools: PSI "full avg60" of /proc/pressure/io, in
+	// percent, 0 to 100 (0 or unset: off). A pool's own io_pressure_max overrides it.
+	IOPressureMax *float64 `toml:"io_pressure_max" bitc:"host"`
+	UnknownPools  *string  `toml:"unknown_pools" bitc:"host,default=refuse"`
+	Grace         *string  `toml:"grace" bitc:"host,default=10s"`
+	MaxSignalWait *string  `toml:"max_signal_wait" bitc:"host,default=10m"`
+	HistoryMax    *string  `toml:"history_max" bitc:"host,default=50MiB"`
+	Retention     *string  `toml:"retention" bitc:"host,default=14d"`
 	// ExperimentalRemote opts the host into remote providers (off by default in this release).
 	ExperimentalRemote *bool `toml:"experimental_remote" bitc:"host,default=false"`
 }
@@ -47,6 +50,7 @@ type poolSchema struct {
 	Wait             *string                 `toml:"wait" bitc:"narrow,default=10m"`
 	Timeout          *string                 `toml:"timeout" bitc:"host"`
 	Memory           *string                 `toml:"memory" bitc:"host"`
+	IOPressureMax    *float64                `toml:"io_pressure_max" bitc:"host"`
 	Groups           map[string]int64        `toml:"groups" bitc:"host"`
 	GroupsMax        map[string]int64        `toml:"groups_max" bitc:"host"`
 	Providers        []string                `toml:"providers" bitc:"host,default=[\"local\"]"`

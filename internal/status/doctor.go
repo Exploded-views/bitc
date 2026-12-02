@@ -31,7 +31,7 @@ func Doctor(e *config.Effective, l state.Layout, out io.Writer) (failed bool) {
 		line("ok", "linux", runtime.GOOS+"/"+runtime.GOARCH)
 	case "darwin":
 		line("warn", "linux", runtime.GOOS+"/"+runtime.GOARCH+" client build: local pools and exec plugins only; "+
-			"memory admission, the built-in remote providers and the remote agent need Linux")
+			"memory and IO pressure admission, the built-in remote providers and the remote agent need Linux")
 	default:
 		line("fail", "linux", "bitc needs Linux, this is "+runtime.GOOS)
 	}
@@ -69,6 +69,13 @@ func Doctor(e *config.Effective, l state.Layout, out io.Writer) (failed bool) {
 		line("ok", "meminfo", fmt.Sprintf("%d MiB available (%s)", avail>>20, src))
 	} else if runtime.GOOS == "linux" { // elsewhere a pool's memory key is a config error
 		line("warn", "meminfo", "cannot read "+src+"; memory admission admits with a warning")
+	}
+	if ioConfigured(e) { // PSI is checked only where an io_pressure_max asks for it
+		if full, ok, src := admit.ReadIOPressure(root); ok {
+			line("ok", "io pressure", fmt.Sprintf("%.2f%% full avg60 (%s)", full, src))
+		} else {
+			line("warn", "io pressure", "cannot read PSI full avg60 from "+src+"; io pressure admission admits with a warning")
+		}
 	}
 	var st unix.Statfs_t
 	if unix.Statfs(l.Root, &st) == nil && onTmpfs(&st) {

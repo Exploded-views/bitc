@@ -54,6 +54,24 @@ A pool that sets `memory = "8GiB"` reserves that much when it is admitted. A cal
 there is one) would fall below `host.memory_floor` after the reservation. The reservation is an
 admission figure, not a heap size and not a limit on the command.
 
+## IO pressure
+
+`io_pressure_max` holds a caller back while the host is stalled on disk. It is a percentage from 0
+to 100 of the `full avg60` figure in `/proc/pressure/io` (`full` is the share of time in which all
+non-idle tasks were stalled on IO at once; `avg60` is a 60 second moving average of it), and it
+is checked for any pool that has a max, with or without `memory`. Set it under `[host]` for every
+pool, or in a pool (which overrides the host; `0` turns it off). While the pressure is above the
+max, callers wait in their usual FIFO order and hold nothing; when the wait ends the run exits 75
+with `STARVED <pool> (io pressure: 35.50% full avg60, max 20%)`. A pressure exactly at the max
+admits. Where the kernel has no `/proc/pressure/io` the check is skipped with one warning per
+call, and `bitc doctor` warns. Linux only: on macOS the key is a config error.
+
+The figure is the whole host's, also inside a container: `/proc/pressure/io` is read and the
+per-cgroup `io.pressure` file is not. This differs from the memory floor, which uses the smaller of
+`MemAvailable` and the tightest cgroup v2 headroom (`memory.max` minus `memory.current`). The IO
+check also has no reservation, and `avg60` lags by about a minute, so when the pressure falls
+below the max several waiting runs may be admitted together and push it back up.
+
 ## Providers
 
 A **provider** is a place where a command can run.

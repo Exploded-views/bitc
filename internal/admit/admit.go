@@ -33,6 +33,7 @@ type admission struct {
 	inherited   []string // groups held by ancestors (verified parent chain, legacy claim)
 	releases    []func() // legacy locks taken with the bitc ones ([compat])
 	memory      *MemoryGate
+	io          *IOGate // IO pressure step; nil when the pool has no limit, runs in a nested hold or holds a legacy claim
 	notes       io.Writer
 }
 
@@ -78,6 +79,13 @@ func Acquire(ctx context.Context, r Request) (*Hold, error) {
 		}
 		a.memory = &MemoryGate{ProcfsRoot: procfs, Floor: int64(r.Eff.Host.MemoryFloor),
 			Window: r.Eff.Host.ReservationWindow, ReservationsPath: r.Layout.Reservations(), Warn: a.notes}
+	}
+	if max := r.Pool.IOPressureLimit(r.Eff.Host); max > 0 && a.parent == nil && a.legacyGroup == "" {
+		var procfs string
+		if r.Eff.Test != nil {
+			procfs = r.Eff.Test.ProcfsRoot
+		}
+		a.io = &IOGate{ProcfsRoot: procfs, Max: max, Warn: a.notes}
 	}
 	class := 1
 	if IsHigh(r.Eff) {
@@ -366,7 +374,7 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		a.units[g] = got
 	}
 
-	// memory (pools with memory, outside a verified nested hold)
+	// memory (pools with memory, outside a verified nested hold or legacy claim)
 	if a.memory != nil {
 		ok, reason, err := a.memory.Check(now)
 		if err != nil {
@@ -375,6 +383,15 @@ func (a *admission) attempt(now time.Time) (bool, string, error) {
 		if !ok {
 			return fail(reason, nil)
 		}
+	}
+	// IO pressure (pools with a limit, outside a verified nested hold or legacy claim): after the
+	// memory check and before the reservation, so a refusal leaves nothing reserved
+	if a.io != nil {
+		if ok, reason := a.io.Check(); !ok {
+			return fail(reason, nil)
+		}
+	}
+	if a.memory != nil {
 		if err := a.memory.Reserve(now, a.me.name, int64(a.pool.Memory)); err != nil {
 			return false, "", err
 		}
