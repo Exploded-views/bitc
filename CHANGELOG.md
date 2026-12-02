@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-02
+
 ### Added
 
 - RunPod sizes can list fallback CPU types. A `[providers.runpod]` size may add
@@ -50,6 +52,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   itself, taken without waiting and kept through the removal. `bitc status`, `bitc sweep
   --dry-run` and the legacy-holder view, which only look, read the lock table again until two
   reads agree, so a held slot no longer shows as free on one bad read.
+
+### Known issues
+
+- macOS builds still refuse the built-in remote providers (`ssh`, `runpod` and `sprites`, exit
+  78); only exec plugins run there (behind `[host] experimental_remote = true` since 0.1.6).
+  macOS as a client to the built-in remote providers
+  ([#4](https://github.com/Exploded-views/bitc/issues/4)) is planned for a later release.
+- On macOS, bitc never removes the private plugin copies under `<state>/plugins/<type>/bin/`, so
+  a copy of each plugin version bitc has run stays there until you delete it. A bitc that is
+  already running when its binary is replaced in place starts the new binary as its plugin shim;
+  restart long-running bitc processes after an upgrade.
+- Sprites jobs stay refused (exit 78) in this release; enabling them is tracked in
+  [#6](https://github.com/Exploded-views/bitc/issues/6).
 
 ## [0.1.6] - 2026-12-01
 
