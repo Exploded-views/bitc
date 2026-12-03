@@ -59,7 +59,7 @@ Download a release binary and check it against `checksums.txt`
 1.26 or newer:
 
 ```sh
-go install github.com/Exploded-views/bitc/cmd/bitc@v0.1.5
+go install github.com/Exploded-views/bitc/cmd/bitc@v0.1.7
 ```
 
 ## Quickstart (local, about two minutes)
@@ -275,7 +275,7 @@ for agents are in [docs/agent-guide.md](docs/agent-guide.md).
 
 ## Status and roadmap
 
-bitc is pre-1.0 ([v0.1.5 release notes](https://github.com/Exploded-views/bitc/releases/tag/v0.1.5)),
+bitc is pre-1.0 ([v0.1.7 release notes](https://github.com/Exploded-views/bitc/releases/tag/v0.1.7)),
 so interfaces may still change.
 
 - **Stable in intent:** the local gate (pools, slots, groups, priority lanes, memory admission,
@@ -291,10 +291,9 @@ so interfaces may still change.
 
 Open issues that make up the roadmap:
 
-- [#3](https://github.com/Exploded-views/bitc/issues/3), [#4](https://github.com/Exploded-views/bitc/issues/4),
-  [#26](https://github.com/Exploded-views/bitc/issues/26): macOS parity, macOS as a client to the
-  built-in remote providers (exec plugins run on macOS, [#26](https://github.com/Exploded-views/bitc/issues/26))
-- [#10](https://github.com/Exploded-views/bitc/issues/10): IO-pressure admission (`io_pressure_max`)
+- [#3](https://github.com/Exploded-views/bitc/issues/3), [#4](https://github.com/Exploded-views/bitc/issues/4):
+  macOS parity, and macOS as a client to the built-in remote providers (exec plugins already run
+  on macOS)
 
 Planned but not scheduled (macOS as a remote build target, enabling Sprites jobs, RunPod placement,
 the remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -315,7 +314,7 @@ the remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.
   providers on 0.1.0 only with the cautions above in mind.
 - Sprites jobs are refused in this release (exit 78, even with `experimental_remote`): the
   network policy bitc sets is now correct (it ends in a deny-all rule), but enabling Sprites jobs
-  is still tracked in [#6](https://github.com/Exploded-views/bitc/issues/6). To
+  is planned ([docs/ROADMAP.md](docs/ROADMAP.md)). To
   clean up Sprites left by 0.1.0, keep the `[providers.sprites]` table, set
   `experimental_remote = true` under `[host]` and run `bitc sweep` (the sweep timer keeps
   working): it only lists Sprites, checks their owner tag and deletes this install's.
@@ -327,12 +326,12 @@ the remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.
 ## Sibling projects
 
 - [crewkit](https://github.com/Exploded-views/crewkit): tools and practices for running a crew of
-  Claude Code sessions against one repository and one host.
+  Claude Code sessions on one host, with one `main` per repo.
 - [claude-utils](https://github.com/Exploded-views/claude-utils): a fork of
   [MarimerLLC/claude-utils](https://github.com/MarimerLLC/claude-utils), cross-workstation tooling
   for Claude Code (memory sync).
 - [yo-human](https://github.com/Exploded-views/yo-human): the channel between a crew of AI agents and
-  their human. The repository is private for now (design stage), so the link may not open yet.
+  their human. Public and early: the notify path is released.
 
 ## Contributing
 
