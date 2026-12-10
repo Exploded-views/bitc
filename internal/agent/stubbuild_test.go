@@ -7,7 +7,7 @@ import (
 
 // assertPinnedSSH checks an ssh command line the agent or the stub builds for the code fetch: ssh
 // config is ignored, the deploy key is the one identity, host keys are checked strictly against the
-// given known_hosts file, and nothing prompts.
+// given known_hosts file only (the system-wide one is off), and nothing prompts.
 func assertPinnedSSH(t *testing.T, cmd, key, knownHosts string) {
 	t.Helper()
 	f := strings.Fields(cmd)
@@ -41,38 +41,21 @@ func assertPinnedSSH(t *testing.T, cmd, key, knownHosts string) {
 	if len(idents) != 1 || idents[0] != key {
 		t.Fatalf("want exactly one -i %s, got %v in %q", key, idents, cmd)
 	}
-	count := func(o string) int {
-		n := 0
-		for _, x := range opts {
-			if x == o {
-				n++
-			}
-		}
-		return n
-	}
-	for _, o := range []string{"IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "UserKnownHostsFile=" + knownHosts, "BatchMode=yes"} {
-		if count(o) != 1 {
-			t.Fatalf("want exactly one -o %s in %q", o, cmd)
-		}
-	}
-	for _, name := range []string{"StrictHostKeyChecking=", "UserKnownHostsFile="} {
-		n := 0
-		for _, x := range opts {
-			if strings.HasPrefix(x, name) {
-				n++
-			}
-		}
-		if n != 1 {
-			t.Fatalf("want exactly one %s option, got %d in %q", name, n, cmd)
-		}
-	}
 	if knownHosts == "/dev/null" || knownHosts == "" {
 		t.Fatalf("known_hosts path %q cannot pin anything", knownHosts)
 	}
-	lc := strings.ToLower(cmd)
-	for _, bad := range []string{"accept-new", "stricthostkeychecking=no", "identityfile=", "userknownhostsfile=/dev/null"} {
-		if strings.Contains(lc, bad) {
-			t.Fatalf("%q must not appear in %q", bad, cmd)
+	// an allowlist, compared exactly (case included): any other -o, in any case, fails
+	want := []string{"IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "UserKnownHostsFile=" + knownHosts, "GlobalKnownHostsFile=/dev/null", "BatchMode=yes"}
+	got := map[string]int{}
+	for _, o := range opts {
+		got[o]++
+	}
+	if len(opts) != len(want) {
+		t.Fatalf("want exactly the -o options %v, got %v in %q", want, opts, cmd)
+	}
+	for _, o := range want {
+		if got[o] != 1 {
+			t.Fatalf("want exactly one -o %s, got %v in %q", o, opts, cmd)
 		}
 	}
 }

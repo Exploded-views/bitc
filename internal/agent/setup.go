@@ -473,9 +473,9 @@ func fetchCode(s Spec, work, keyDir, deployKey string, mount func(dir string) (f
 
 // fetchSSHCommand is the core.sshCommand of the code fetch: ssh config files are ignored (-F
 // /dev/null), the job's deploy key is the only identity, and the host key must match the job's
-// pinned known_hosts file.
+// pinned known_hosts file: the system-wide known_hosts is switched off (GlobalKnownHostsFile=/dev/null).
 func fetchSSHCommand(key, knownHosts string) string {
-	return fmt.Sprintf("ssh -F /dev/null -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes -o BatchMode=yes", key, knownHosts)
+	return fmt.Sprintf("ssh -F /dev/null -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes", key, knownHosts)
 }
 
 // shred overwrites the key, removes it, unmounts the key tmpfs (when there is one), then removes
