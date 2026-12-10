@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,17 +46,38 @@ func TestWorkerMarkers(t *testing.T) {
 	if got := stage2Sandbox(Spec{Unprivileged: true, TestRoot: "/t"}); got != nil {
 		t.Fatalf("a test-mode spec got the marker %v", *got)
 	}
-	if got := slotSandbox(3); *got != (Sandbox{Root: slotPath(3), Home: slotPath(3, "home")}) {
+	// The slot marker's home is the home the job user gets (EnsureJobUser takes it from slotHome
+	// too), not an expression of slotSandbox's own.
+	if got := slotSandbox(3); *got != (Sandbox{Root: slotPath(3), Home: slotHome(3)}) {
 		t.Fatalf("slot 3 marker %v", *got)
 	}
-	if got := slotSandbox(3); got.Home != got.Root+"/home" {
-		t.Fatalf("slot home %q is not Root/home (%q)", got.Home, got.Root)
+	if got, want := slotSandbox(3).Home, filepath.Join(stateDir, "slots", "3", "home"); got != want {
+		t.Fatalf("slot 3 home %q, want %q", got, want)
 	}
 }
 
-// The ssh host's slot fetch runs as root. Its marker names the slot's own home, so the removal
-// takes that .ssh and never the host's /root/.ssh (standing here as a decoy root home).
-func TestSlotStage2RemovesOnlyTheSlotHome(t *testing.T) {
+// slotStage2 hands Run the slot's own marker, never the pod's /root: the fetch runs as root and
+// reads the host's /root/.ssh, which must survive. The end-to-end proof is the privileged rig's
+// TestSH_SlotJobLeavesTheHostRootSSH.
+func TestSlotOptionsCarryTheSlotSandbox(t *testing.T) {
+	prevBase := slotBase
+	slotBase = t.TempDir()
+	t.Cleanup(func() { slotBase = prevBase })
+	slots := []int{2, 3}
+	o := slotOptions(io.Discard, slots, BootPayload{}, &SlotSystem{})
+	if o.WorkerSandbox == nil {
+		t.Fatal("slot options carry no worker sandbox")
+	}
+	if *o.WorkerSandbox != *slotSandbox(slots[0]) {
+		t.Fatalf("worker sandbox %v, want the slot's %v", *o.WorkerSandbox, *slotSandbox(slots[0]))
+	}
+	if *o.WorkerSandbox == *podSandbox() || o.WorkerSandbox.Home == "/root" {
+		t.Fatalf("worker sandbox %v is the pod's", *o.WorkerSandbox)
+	}
+}
+
+// The slot marker names the slot's own home, so the removal takes that .ssh only.
+func TestSlotSandboxRemovalTakesTheSlotHome(t *testing.T) {
 	prevBase := slotBase
 	slotBase = t.TempDir()
 	t.Cleanup(func() { slotBase = prevBase })
@@ -67,7 +89,6 @@ func TestSlotStage2RemovesOnlyTheSlotHome(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(slotSSH, "sentinel"), []byte("s"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, rootSentinel := decoyHome(t) // the host's root home
 	injectSandbox(t, *sb)
 	keyDir := filepath.Join(t.TempDir(), "keys")
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
@@ -80,9 +101,6 @@ func TestSlotStage2RemovesOnlyTheSlotHome(t *testing.T) {
 	shred(key, keyDir, nil)
 	if present(slotSSH) {
 		t.Fatal("the slot home's .ssh survived the shred")
-	}
-	if !present(rootSentinel) {
-		t.Fatal("the host's root home lost its .ssh")
 	}
 }
 
@@ -117,7 +135,8 @@ func TestProductionLookupReturnsTheMarker(t *testing.T) {
 }
 
 // The process-wide backstop: in a test binary a lookup nobody injected never removes anything,
-// even with a marker that would allow it. The lookup is not even called.
+// even with a marker that would allow it. The lookup is not even called, and the hook TestMain
+// installed (a panic) is called: it is replaced here by a recorder.
 func TestRemoveSSHRefusesInATestBinaryWithoutAnInjectedLookup(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -128,9 +147,15 @@ func TestRemoveSSHRefusesInATestBinaryWithoutAnInjectedLookup(t *testing.T) {
 	prev, prevInj := sandboxLookup, lookupInjected.Load()
 	sandboxLookup = func() Sandbox { called = true; return Sandbox{Root: root, Home: home} }
 	lookupInjected.Store(false)
-	t.Cleanup(func() { sandboxLookup = prev; lookupInjected.Store(prevInj) })
+	prevHook := onUninjectedLookup
+	hooked := false
+	onUninjectedLookup = func() { hooked = true }
+	t.Cleanup(func() { sandboxLookup = prev; lookupInjected.Store(prevInj); onUninjectedLookup = prevHook })
 	if removeSSH() || called || !present(filepath.Join(home, ".ssh")) {
 		t.Fatal("removeSSH acted although no test injected the lookup")
+	}
+	if !hooked {
+		t.Fatal("the uninjected-lookup hook was not called")
 	}
 }
 

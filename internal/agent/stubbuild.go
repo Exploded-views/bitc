@@ -31,7 +31,7 @@ trap wipe EXIT
 printf '%%s\n' "$bitc_key" > "$k/key"; chmod 600 "$k/key"
 printf '%%s\n' "$BITC_KNOWN_HOSTS" > "$k/known_hosts"
 cd "$src"; git init -q .
-git -c core.sshCommand="ssh -i $k/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$k/known_hosts -o BatchMode=yes" fetch -q --depth=1 %[2]s %[3]s
+git -c core.sshCommand="ssh -F /dev/null -i $k/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$k/known_hosts -o BatchMode=yes" fetch -q --depth=1 %[2]s %[3]s
 wipe
 git -c advice.detachedHead=false checkout -q FETCH_HEAD
 [ "$(git rev-parse HEAD)" = %[4]s ] || { echo "bitc agent: fetched commit is not the pinned one" >&2; exit 1; }

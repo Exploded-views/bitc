@@ -299,6 +299,50 @@ func (j *rigJob) run(script string) (string, string, int) {
 	return j.r.agentCtl("slot-boot --run "+j.Slots+" "+j.Name+" "+j.Nonce, j.frame(script, 2*time.Minute, 10*time.Minute))
 }
 
+// TestSH_SlotJobLeavesTheHostRootSSH runs a real slot job through the gate (the agent is built with
+// go build, so the real worker marker applies). The job's code fetch runs as root over ssh and
+// reads the host's /root/.ssh; after it the deploy key's ~/.ssh is removed, and that must be the
+// slot home's, never the host's /root/.ssh.
+func TestSH_SlotJobLeavesTheHostRootSSH(t *testing.T) {
+	r := rig(t)
+	rootSSH := "/root/.ssh"
+	_, statErr := os.Lstat(rootSSH)
+	rootSSHExisted := statErr == nil
+	if err := os.MkdirAll(rootSSH, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootSentinel := filepath.Join(rootSSH, "sentinel")
+	if err := os.WriteFile(rootSentinel, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // leave whatever else /root/.ssh held alone
+		_ = os.Remove(rootSentinel)
+		if !rootSSHExisted {
+			_ = os.Remove(rootSSH) // only if it is empty again
+		}
+	})
+	j, out, errOut, code := r.prepare("1", "")
+	if code != 0 || !strings.HasPrefix(out, "prepared ") {
+		t.Fatalf("prepare: %q %q code %d", out, errOut, code)
+	}
+	t.Cleanup(func() { j.teardown() })
+	slotSentinel := "/var/lib/bitc/slots/1/home/.ssh/sentinel" // after prepare, which recreates the home
+	holdFile(t, slotSentinel, "slot", 0o600)
+	out, errOut, code = j.run("true")
+	if code != 0 || out != "started "+j.Name+"\n" {
+		t.Fatalf("run: %q %q code %d", out, errOut, code)
+	}
+	if res := j.wait(t); res.Exit != 0 {
+		t.Fatalf("job exit %d: %q %q", res.Exit, res.Out, res.Err)
+	}
+	if !exists(rootSentinel) {
+		t.Fatal("the host's /root/.ssh was removed by a slot job")
+	}
+	if exists(slotSentinel) {
+		t.Fatal("the slot home's .ssh survived the job")
+	}
+}
+
 type rigResult struct {
 	Out, Err string
 	Exit     int

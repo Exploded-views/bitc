@@ -30,7 +30,7 @@ func podSandbox() *Sandbox { return &Sandbox{Root: "/root", Home: "/root"} }
 
 // slotSandbox is the marker of the ssh slot's worker: the slot's tree and the home below it.
 func slotSandbox(slot int) *Sandbox {
-	return &Sandbox{Root: slotPath(slot), Home: slotPath(slot, "home")}
+	return &Sandbox{Root: slotPath(slot), Home: slotHome(slot)}
 }
 
 // stage2Sandbox is the marker runStage2 hands to Run: a test spec (unprivileged with a test
@@ -66,8 +66,7 @@ func realSandboxLookup() Sandbox {
 }
 
 // sandboxLookup returns the worker marker (the zero Sandbox when there is none). It is a
-// package variable so that a test must inject it: the package's TestMain replaces it with a
-// function that panics, so no test reaches the real removal without its own stub.
+// package variable so that a test can inject it (injectSandbox).
 var sandboxLookup = realSandboxLookup
 
 // lookupInjected is set by a test binary that has decided how the lookup behaves (injectSandbox,
@@ -75,6 +74,12 @@ var sandboxLookup = realSandboxLookup
 // false, so a test binary that never injected (conformance, provider fakes) cannot reach a
 // removal. It is never read outside a test binary: see removeSSH.
 var lookupInjected atomic.Bool
+
+// onUninjectedLookup is called by removeSSH when a test binary reaches the removal without having
+// injected the lookup. It is nil in production. The package's TestMain sets it to a function that
+// panics, so a test that reaches the removal without injecting fails loudly; removeSSH refuses
+// either way.
+var onUninjectedLookup func()
 
 // sshRemovalAllowed reports whether home's .ssh may be removed: the marker's root and the home
 // are both set, absolute and clean, neither is "/", and home is root or lies below it. It is
@@ -90,9 +95,13 @@ func sshRemovalAllowed(root, home string) bool {
 
 // removeSSH removes the worker sandbox's home .ssh and reports whether it did. With no marker, or a
 // home outside the marker's root, it refuses and touches nothing. In a test binary it also
-// refuses unless the lookup was injected (lookupInjected); production binaries are unchanged.
+// refuses unless the lookup was injected (lookupInjected), after calling onUninjectedLookup if a
+// test binary set one; production binaries are unchanged (the hook is nil there).
 func removeSSH() bool {
 	if testing.Testing() && !lookupInjected.Load() {
+		if onUninjectedLookup != nil {
+			onUninjectedLookup()
+		}
 		return false
 	}
 	sb := sandboxLookup()

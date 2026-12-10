@@ -470,24 +470,18 @@ func slotStage2(args []string, stdout io.Writer) int {
 	self, _ := os.Readlink("/proc/self/exe")
 	_ = RealSystem{}.SetOOMScoreAdj()
 	sys := &SlotSystem{Conf: conf, Slots: slots, Self: self, ToolsDir: toolsetDir(spec.Tools), Sys: RealSlotSys{Log: os.Stderr}}
-	tools := sys.ToolsDir
-	if tools == "" {
-		tools = stateDir + "/tools/none"
+	o := slotOptions(stdout, slots, p, sys)
+	o.HostCheck = func() error {
+		if err := delegateCgroup(); err != nil { // the check below only reads the subtree
+			return fmt.Errorf("cgroup: %w", err)
+		}
+		for _, f := range CheckHost(NewHostEnv(conf, false)) {
+			if f.Level == "fail" {
+				return errors.New(f.String())
+			}
+		}
+		return nil
 	}
-	o := Options{Stdout: stdout, ResultsRoot: stateDir + "/results", ToolsRoot: tools, WorkRoot: slotPath(slots[0], "work"),
-		System: sys, NoServe: true, Deadline: time.Unix(p.Deadline, 0), StateRoot: slotPath(slots[0]), KeyRoot: slotPath(slots[0], "key"),
-		AfterCommand: sys.Reap, Code: p.Code, UploadLock: stateDir + "/upload.lock", WorkerSandbox: slotSandbox(slots[0]),
-		HostCheck: func() error {
-			if err := delegateCgroup(); err != nil { // the check below only reads the subtree
-				return fmt.Errorf("cgroup: %w", err)
-			}
-			for _, f := range CheckHost(NewHostEnv(conf, false)) {
-				if f.Level == "fail" {
-					return errors.New(f.String())
-				}
-			}
-			return nil
-		}}
 	code := Run(contextBackground(), o, spec, Secrets{DeployKey: string(key)})
 	sys.Close()
 	// At D + 10m the slot is freed if nobody has done it (providers delta C.3.6); the agent itself
@@ -499,6 +493,19 @@ func slotStage2(args []string, stdout io.Writer) int {
 		_ = j.Process.Release()
 	}
 	return code
+}
+
+// slotOptions is the Options of an ssh job's agent, but for HostCheck (the caller sets it). Its
+// WorkerSandbox is the slot's own marker (slotSandbox): the fetch runs as root and reads the host's
+// /root/.ssh, which must never be the one removed afterwards.
+func slotOptions(stdout io.Writer, slots []int, p BootPayload, sys *SlotSystem) Options {
+	tools := sys.ToolsDir
+	if tools == "" {
+		tools = stateDir + "/tools/none"
+	}
+	return Options{Stdout: stdout, ResultsRoot: stateDir + "/results", ToolsRoot: tools, WorkRoot: slotPath(slots[0], "work"),
+		System: sys, NoServe: true, Deadline: time.Unix(p.Deadline, 0), StateRoot: slotPath(slots[0]), KeyRoot: slotPath(slots[0], "key"),
+		AfterCommand: sys.Reap, Code: p.Code, UploadLock: stateDir + "/upload.lock", WorkerSandbox: slotSandbox(slots[0])}
 }
 
 // slotJanitor: <slots> <name> <unix time>. It frees the slots at that time if name still owns them.
