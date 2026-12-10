@@ -26,7 +26,9 @@ func TestMain(m *testing.M) {
 	oldHome, hadHome := os.LookupEnv("HOME")
 	_ = os.Setenv("HOME", home)
 	workerSandbox.Store(nil)
-	if !throwawayContainer() {
+	if throwawayContainer() {
+		lookupInjected.Store(true) // the privileged suite uses the real lookup
+	} else {
 		sandboxLookup = func() Sandbox {
 			panic("agent test reached the ~/.ssh removal without injecting sandboxLookup (use injectSandbox)")
 		}
