@@ -9,9 +9,10 @@ import (
 	"testing"
 )
 
-// injectSandbox makes sandboxLookup return sb for this test and restores the previous lookup (the
-// panicking one TestMain installed) afterwards. Every test that reaches shred or removeSSH must
-// call it. No t.Parallel: the lookup is a package variable.
+// injectSandbox makes sandboxLookup return sb for this test and restores the previous lookup
+// afterwards. TestMain does not replace the lookup: it sets onUninjectedLookup, the hook removeSSH
+// calls (and then refuses) when no test injected a lookup. Every test that reaches shred or
+// removeSSH must call it. No t.Parallel: the lookup is a package variable.
 func injectSandbox(t *testing.T, sb Sandbox) {
 	t.Helper()
 	injectLookup(t, func() Sandbox { return sb })

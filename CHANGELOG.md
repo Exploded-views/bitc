@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The code fetch's ssh now runs with `-F /dev/null`, so ssh config files no longer apply to it.
+  This includes `ProxyCommand` or `ProxyJump` in `/root/.ssh/config` or `/etc/ssh/ssh_config`: a
+  host that reaches its git server only through such a setting must reach it another way.
+
+### Fixed
+
+- The agent no longer removes a real user's `~/.ssh`. Every release from 0.1.0 through 0.1.7 is
+  affected in two ways: a job on an ssh-provider host whose code is cloned over ssh with a deploy
+  key (the git-push transport) removed the host's `/root/.ssh`, and running the agent's Go tests on
+  a Linux machine removed that user's `~/.ssh`. The removal now happens only inside a bitc worker's
+  own sandbox (a pod's `/root`, an ssh slot's home). The upload transport was never affected.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added
