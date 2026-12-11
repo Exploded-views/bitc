@@ -112,8 +112,15 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	bearer, _ := hex.DecodeString(s.Bearer)
 	k, _ := hex.DecodeString(s.MacKey)
 	res.Bind(k, s.Job, s.Nonce)
+	bootAt := time.Now()
+	var intake *Intake // container mode with an upload: the bundle arrives by PUT on the results server
+	if o.Code != nil && o.Listener != nil {
+		env := o.Upload
+		env.OwnerUID = os.Getuid()
+		intake = NewIntake(o.WorkRoot, *o.Code, env)
+	}
 	if o.Listener != nil && !o.NoServe {
-		h, err := NewServer(res.Dir, bearer, nil)
+		h, err := NewServer(res.Dir, bearer, intake)
 		if err != nil {
 			mark(MarkSetupFailed, "results-server", "infra", errorLine(err))
 			select {}
@@ -228,6 +235,12 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 			_ = os.RemoveAll(work)
 			return fail(&stepError{Name: "job-user", Err: err})
 		}
+		if intake != nil {
+			if err := o.awaitBundle(ctx, intake, bootAt, uid, gid); err != nil {
+				_ = os.RemoveAll(work)
+				return fail(err)
+			}
+		}
 		if err := o.fetchUpload(s, work, uid, gid); err != nil {
 			_ = os.RemoveAll(work)
 			return fail(err)
@@ -317,6 +330,37 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	mark(MarkExit, fmt.Sprint(code))
 	serve()
 	return code
+}
+
+// awaitBundle is the code step's wait in container mode: until the intake has a verified bundle,
+// at most until min(boot + 10 min, the deadline). Either way the intake is closed afterwards, and
+// a bundle that arrived is handed to the job user for the checkout. No bundle in time is an infra
+// setup failure of step "code".
+func (o Options) awaitBundle(ctx context.Context, in *Intake, bootAt time.Time, uid, gid int) error {
+	wait := o.Upload.Overall
+	if wait <= 0 {
+		wait = uploadOverall
+	}
+	timer := time.NewTimer(time.Until(minTime(bootAt.Add(wait), o.Deadline)))
+	defer timer.Stop()
+	select {
+	case <-in.Done():
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	in.Close()
+	select {
+	case <-in.Done():
+	default:
+		return &stepError{Name: "code", Err: errors.New("code bundle not received")}
+	}
+	updir, bundle := intakePaths(o.WorkRoot)
+	for _, p := range []string{updir, bundle} {
+		if err := o.System.Chown(p, uid, gid); err != nil {
+			return &stepError{Name: "job-user", Err: err}
+		}
+	}
+	return nil
 }
 
 // syncWriter serialises writes to w.

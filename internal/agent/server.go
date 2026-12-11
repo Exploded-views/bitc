@@ -25,14 +25,25 @@ var liveLogs = map[string]bool{"out.log": true, "err.log": true}
 // NewServer serves GET|HEAD /v1/<name> with Range, only with Authorization: Bearer <hex B>;
 // anything else is 404 without a body, other methods 405 (spec 8.4).
 //
-// in, when set, is the one-shot code intake behind PUT /v1/code.bundle.
+// in, when set, is the one-shot code intake behind PUT /v1/code.bundle (same bearer; 204 stored,
+// 400 wrong length or hash, 409 already received, in progress or closed). With in nil a PUT is 405.
 func NewServer(dir string, bearer []byte, in *Intake) (http.Handler, error) {
-	_ = in // RED: no PUT route yet
 	if len(bearer) != 32 || bytes.Equal(bearer, make([]byte, 32)) {
 		return nil, errors.New("the results server needs a 256-bit bearer")
 	}
 	want := []byte("Bearer " + hex.EncodeToString(bearer))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && in != nil {
+			// the one write route: PUT /v1/code.bundle with the bearer; anything else is 404
+			name, ok := strings.CutPrefix(r.URL.Path, "/v1/")
+			got := []byte(r.Header.Get("Authorization"))
+			if !ok || name != uploadBundleName || subtle.ConstantTimeCompare(got, want) != 1 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(in.put(r))
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
