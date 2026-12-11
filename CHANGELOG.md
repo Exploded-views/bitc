@@ -16,6 +16,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is not accepted in time fails the job with exit 75 and no fallback. `upload` is refused (exit 78)
   together with an agent the pod builds from a commit and image; `agent.module_dir` builds work.
 
+### Changed
+
+- The deploy-key fetch on the git-push transport, including the `agent = { source = "build" }`
+  stub's fetch, now ignores ssh config files (the agent user's `~/.ssh/config` and
+  `/etc/ssh/ssh_config`). An ssh-provider host or a custom pod image that reaches the git server
+  only through a `ProxyCommand`, `ProxyJump`, `Port` or `Hostname` in ssh config must reach it
+  directly. Host keys are still checked strictly, against bitc's built-in pinned list only, and
+  the deploy key is the only identity offered. The system known-hosts file is no longer
+  consulted, so a host that relied on it for a git server outside the built-in list can no
+  longer fetch.
+
+### Fixed
+
+- The agent no longer removes a real user's `~/.ssh`. Every release from 0.1.0 through 0.1.7 is
+  affected in two ways: a job on an ssh-provider host whose code is cloned over ssh with a deploy
+  key (the git-push transport) removed the host's `/root/.ssh`, and running the agent's Go tests on
+  a Linux machine removed that user's `~/.ssh`. The removal now happens only inside a bitc worker's
+  own sandbox (a pod's `/root`, an ssh slot's home). The upload transport was never affected.
+
+### Security
+
+- Builds and CI use Go 1.27.5, which fixes the standard-library `net/http` advisory
+  GO-2026-7052 that `govulncheck` reports in Go 1.27.4. Releases 0.1.0 through 0.1.7 were built
+  with an affected Go; the next release is built with 1.27.5.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added

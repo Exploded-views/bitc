@@ -67,25 +67,14 @@ func TestUntarGzKeepsInsideRelativeSymlinks(t *testing.T) {
 	}
 }
 
-func TestHomeFromPasswd(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "passwd")
-	_ = os.WriteFile(p, []byte("root:x:0:0:root:/root:/bin/sh\nsvc:x:123:123::/var/lib/svc:/bin/false\n"), 0o600)
-	if h, ok := homeFromPasswd(p, 123); !ok || h != "/var/lib/svc" {
-		t.Fatal(h, ok)
-	}
-	if h, ok := homeFromPasswd(p, 0); !ok || h != "/root" {
-		t.Fatal(h, ok)
-	}
-	if _, ok := homeFromPasswd(p, 7); ok {
-		t.Fatal("found a uid that is not there")
-	}
-}
-
 func TestRemoveSSHRemovesTheGivenHomesDotSSH(t *testing.T) {
 	h := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(h, ".ssh"), 0o700)
 	_ = os.WriteFile(filepath.Join(h, ".ssh", "id_ed25519"), []byte("k"), 0o600)
-	removeSSH(h)
+	injectSandbox(t, Sandbox{Root: h, Home: h}) // the marked sandbox is this temp dir
+	if !removeSSH() {
+		t.Fatal("removeSSH refused inside the marked sandbox")
+	}
 	if _, err := os.Stat(filepath.Join(h, ".ssh")); err == nil {
 		t.Fatal(".ssh survived")
 	}

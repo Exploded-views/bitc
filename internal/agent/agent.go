@@ -57,6 +57,9 @@ type Options struct {
 	Upload UploadEnv
 	// CodeTimeout limits each git command of the code step (default 10 minutes).
 	CodeTimeout time.Duration
+	// WorkerSandbox, when set, is the explicit marker that this Run is a bitc worker and names the
+	// home whose .ssh the deploy key's removal may delete (see Sandbox). Unset: that removal is refused.
+	WorkerSandbox *Sandbox
 }
 
 // cmdFinisher is implemented by a System that must rewrite a prepared command once its Dir and
@@ -79,6 +82,7 @@ type Secrets struct {
 // Run is stage 2: one job, then serve until torn down (spec 8.4 steps 2-7).
 func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	cloexecInherited()
+	setWorkerSandbox(o.WorkerSandbox)
 	if o.KeepAlive != nil { // the renewal goroutine prints too
 		o.Stdout = &syncWriter{w: o.Stdout}
 	}

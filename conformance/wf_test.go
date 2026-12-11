@@ -596,9 +596,9 @@ func TestWF8_ReleasingDocSaysTheGatesRunHosted(t *testing.T) {
 	}
 }
 
-// wfMinGo is the oldest Go toolchain the pins may name: go1.27.3 has GO-2026-6859 (net/http),
-// fixed in go1.27.4. Raise it when a later standard-library advisory needs a newer patch.
-var wfMinGo = [3]int{1, 27, 4}
+// wfMinGo is the oldest Go toolchain the pins may name: go1.27.4 has GO-2026-7052 (net/http),
+// fixed in go1.27.5. Raise it when a later standard-library advisory needs a newer patch.
+var wfMinGo = [3]int{1, 27, 5}
 
 func TestWF9_OneGoToolchainEverywhereAndPatched(t *testing.T) {
 	pinRE := regexp.MustCompile(`(?m)^\s*go-version: "([^"]+)"$`)

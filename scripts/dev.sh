@@ -1,7 +1,7 @@
 #!/bin/sh
 # dev.sh CMD...: run CMD in the pinned Go toolchain container (the host needs only docker).
 set -eu
-BITC_DEV_IMAGE=${BITC_DEV_IMAGE:-golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea}
+BITC_DEV_IMAGE=${BITC_DEV_IMAGE:-golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f}
 top=$(git rev-parse --show-toplevel)
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd)   # main repo's .git, so worktrees resolve
 cache=${BITC_DEV_CACHE:-$HOME/.cache/bitc-build}
