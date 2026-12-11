@@ -83,9 +83,10 @@ func TestCL1_UnparsableShellStringIsNotRefused(t *testing.T) {
 	}
 }
 
-// An unparsable -c or env -S string (here a stray ")") is not parsed further, but its leading
-// command is still checked (spec 6.7). A here-document left open at the end of the string parses
-// (as in bash, which warns), so those strings are checked in full and refused the same way.
+// An unparsable -c or env -S string (here a stray ")" or an unfinished "if") is not parsed
+// further, but its leading command is still checked (spec 6.7). A here-document left open at the
+// end of the string parses (as in bash, which warns), so those strings are checked in full and
+// refused the same way.
 func TestCL3_UnparsableStringStillChecksItsLeadingCommand(t *testing.T) {
 	root := classifytest.FixtureTree(t)
 	c := classify.Context{Cwd: root, LogicalCwd: root, Worktree: root}
