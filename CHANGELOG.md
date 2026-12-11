@@ -99,6 +99,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   restart long-running bitc processes after an upgrade.
 - Sprites jobs stay refused (exit 78) in this release; enabling them is tracked in
   [#6](https://github.com/Exploded-views/bitc/issues/6).
+- The agent can remove a real user's `~/.ssh` (every release since 0.1.0): on an ssh-provider
+  host with the git-push transport it removes `/root/.ssh`, and the agent's Go tests on Linux
+  remove the running user's `~/.ssh`. The upload transport is not affected. Fixed in
+  [Unreleased].
 
 ## [0.1.6] - 2026-12-01
 
@@ -527,3 +531,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The agent now keeps inherited file descriptors out of the job and its setup steps. Found by the
   first public CI run; covered by a regression test that leaks fds into the agent.
+
+### Known issues
+
+- Remote providers' spend accounting was still being hardened in this release: same-named
+  concurrent jobs in one pool can collide, and some interrupted-create paths can leave a resource
+  unpriced until its expiry. Local pools are not affected.
+- This release predates the `experimental_remote` switch (0.1.1): it rejects the key as unknown
+  (exit 78) and runs configured remote providers without it, Sprites included. Configure remote
+  providers on 0.1.0 only with the cautions above in mind. To clean up Sprites left by 0.1.0 on a
+  later release, keep the `[providers.sprites]` table, set `experimental_remote = true` under
+  `[host]` and run `bitc sweep`: it only lists Sprites, checks their owner tag and deletes this
+  install's.
