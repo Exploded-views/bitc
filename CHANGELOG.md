@@ -13,8 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stub's fetch, now ignores ssh config files (the agent user's `~/.ssh/config` and
   `/etc/ssh/ssh_config`). An ssh-provider host or a custom pod image that reaches the git server
   only through a `ProxyCommand`, `ProxyJump`, `Port` or `Hostname` in ssh config must reach it
-  directly. Host keys are still checked strictly, against bitc's pinned known_hosts only (the
-  system known-hosts file is no longer consulted), and the deploy key is the only identity offered.
+  directly. Host keys are still checked strictly, against bitc's built-in pinned list only, and
+  the deploy key is the only identity offered. The system known-hosts file is no longer
+  consulted, so a host that relied on it for a git server outside the built-in list can no
+  longer fetch.
 
 ### Fixed
 
