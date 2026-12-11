@@ -47,8 +47,12 @@ var sandboxLookup = func() Sandbox {
 // are both set, absolute and clean, neither is "/", and home is root or lies below it. It is
 // pure: it reads no environment and touches no path.
 func sshRemovalAllowed(root, home string) bool {
-	_, _ = root, strings.HasPrefix // RED stub: the guard is not written yet
-	return home != "" && filepath.IsAbs(home)
+	for _, p := range []string{root, home} {
+		if p == "" || p == "/" || !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return false
+		}
+	}
+	return home == root || strings.HasPrefix(home, root+"/")
 }
 
 // removeSSH removes the worker sandbox's home .ssh and reports whether it did. With no marker, or a
