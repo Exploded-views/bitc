@@ -97,6 +97,7 @@ func TestUnterminatedHeredocParses(t *testing.T) {
 	}{
 		{[]string{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 << EOF"}, []string{"eslint"}},
 		{[]string{"env", "-S", "npx tsc <<EOF"}, []string{"tsc"}},
+		{[]string{"bash", "-c", "npx eslint <<EOF\nnpx tsc"}, []string{"eslint"}}, // the body is data
 	} {
 		cmds, notes := Unwrap(c.in)
 		if len(notes) != 0 || len(cmds) != 1 || !reflect.DeepEqual(cmds[0].Argv, c.want) {

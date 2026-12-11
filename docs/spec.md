@@ -601,8 +601,9 @@ strings parsed with `mvdan.cc/sh/v3/syntax` (lists, pipelines, subshells, compou
 still checked: the words before the first unquoted operator or redirection character (`;` `&` `|`
 `<` `>` `(` `)`, newline), split on blanks with quotes removed, leading `!`/`{`/`if`/`then`/`elif`/
 `else`/`while`/`until`/`do` dropped, a digit-only word glued to `<`/`>` dropped, and unwrapped like
-an argv; a match refuses (a shell still runs that command, e.g. `npx eslint << EOF` with the
-here-document never closed). Later commands of such a string are not checked. Rules: `{tool,
+an argv; a match refuses (the parser can be stricter than a shell, which may still run that
+command). A here-document left open at the end of the string is not an error: it parses, as in
+bash. Later commands of an unparsable string are not checked. Rules: `{tool,
 when = "always"|"repo-wide", unless_args, skip_option_values}`, `{npm_script = [...]}` (`npm|pnpm|yarn run <s>`), `{argv_prefix = [...]}`.
 `repo-wide` = no path argument, or one (after expanding `$PWD`, `${PWD}`, `$(pwd)` and `` `pwd` ``,
 and resolving symlinks) that is the cwd, an ancestor, `/`, the work-tree root or a top-level dir of
