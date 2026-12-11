@@ -3,6 +3,7 @@ package runpod
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 
 	"github.com/Exploded-views/bitc/internal/config"
@@ -14,6 +15,9 @@ type CPU struct {
 	VCPU       int
 	USDPerHour config.Micros
 }
+
+// costCentreID is the shape of a RunPod cost-centre id (cost_center).
+var costCentreID = regexp.MustCompile(`^[a-z0-9]{1,64}$`)
 
 // maxFallback bounds a size's fallback list (spec 8.7).
 const maxFallback = 4
@@ -164,6 +168,13 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 			}
 		case "data_centers":
 			s.DataCenters, err = decodeDataCenters(raw[k])
+		case "cost_center":
+			v, ok := raw[k].(string)
+			if !ok || !costCentreID.MatchString(v) {
+				err = fmt.Errorf("cost_center must be a RunPod cost-centre id (1 to 64 of a-z and 0-9)")
+				break
+			}
+			s.CostCenter = v
 		case "disk":
 			var v string
 			if v, err = str(k); err == nil {

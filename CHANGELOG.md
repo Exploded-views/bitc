@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- RunPod cost centre. `cost_center = "<id>"` in `[providers.runpod]` (host file only) attributes
+  every pod bitc creates to that RunPod cost centre: right after the create, bitc attaches the pod
+  and reads the centre back. A pod that cannot be attributed is deleted and the call ends 75
+  (STARVED) with no retry and no fallback, and it counts as one breaker failure; the error says
+  whether the pod was confirmed gone. If the delete fails, or bitc is killed between the create and
+  the attach, the pod stays unattributed until core's teardown, the agent's self-delete or
+  `bitc sweep` removes it. With no `cost_center` nothing changes.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added

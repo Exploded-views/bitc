@@ -85,6 +85,29 @@ gives its US data centres, and any other ID (for example `CA-MTL-1`) is a config
 naming the pool and the ID. A `us_only` pool with no data centres in effect is also exit 78,
 since RunPod would otherwise choose one anywhere.
 
+## RunPod: cost centre
+
+To have every pod bitc creates attributed to one RunPod cost centre, set its id in the host file:
+
+```toml
+[providers.runpod]
+cost_center = "<id>"
+```
+
+The id is 1 to 64 of `a-z` and `0-9`. RunPod's create call cannot name a cost centre, so right
+after a create bitc attributes the pod in a second call and reads it back. If that fails for any
+reason, the pod is deleted and the call ends 75 (STARVED): the create already carried the job's
+input, so there is no retry and no fallback to another provider or to local, and the failure
+counts against the provider's breaker. An API key without the billing write scope is refused with
+a 401 or 403; any other failure is transient. The error ends `pod deleted`, or `pod not confirmed
+gone` when the delete itself failed (bitc's teardown then tries the pod again by id).
+
+One gap remains: if the delete fails, or bitc is killed between the create and the attribution,
+the pod stays unattributed and bills in the default cost centre until bitc's teardown, the
+agent's self-delete or `bitc sweep` removes it.
+
+With no `cost_center` there is no extra call. Details: [spec.md](spec.md) section 8.7.
+
 ## Extra pod environment (RunPod)
 
 `pod_env = { NAME = "value" }` in `[providers.runpod]` adds variables to the pod's environment when
