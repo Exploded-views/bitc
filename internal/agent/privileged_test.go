@@ -103,7 +103,8 @@ func TestPrivilegedAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code := agent.Run(ctx, agent.Options{Stdout: &log, ResultsRoot: results, ToolsRoot: filepath.Join(root, "tools"),
-		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour)},
+		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour),
+		WorkerSandbox: &agent.Sandbox{Root: "/root", Home: "/root"}}, // a throwaway container: the pod's /root
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 
 	t.Run("deploy_key_gone_before_first_repo_step", func(t *testing.T) {
@@ -222,7 +223,8 @@ func TestPrivilegedAgentUmask077(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code := agent.Run(ctx, agent.Options{Stdout: &log, ResultsRoot: results, ToolsRoot: filepath.Join(root, "tools"),
-		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour)},
+		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour),
+		WorkerSandbox: &agent.Sandbox{Root: "/root", Home: "/root"}}, // a throwaway container: the pod's /root
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 	out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
 	errB, _ := os.ReadFile(filepath.Join(results, "j1", "err.log"))
@@ -269,7 +271,8 @@ func TestPrivilegedAgentUmask077Tools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code := agent.Run(ctx, agent.Options{Stdout: &log, ResultsRoot: results, ToolsRoot: toolsRoot, HTTP: srv.Client(),
-		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour)},
+		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, NoServe: true, Deadline: time.Now().Add(time.Hour),
+		WorkerSandbox: &agent.Sandbox{Root: "/root", Home: "/root"}}, // a throwaway container: the pod's /root
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 	out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
 	errB, _ := os.ReadFile(filepath.Join(results, "j1", "err.log"))
@@ -427,7 +430,8 @@ exec sh`, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code := agent.Run(ctx, agent.Options{Stdout: &log, ResultsRoot: results, ToolsRoot: filepath.Join(root, "tools"), KeyRoot: keyRoot,
-		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, Deadline: time.Now().Add(time.Hour)},
+		WorkRoot: filepath.Join(root, "work"), System: agent.RealSystem{}, Deadline: time.Now().Add(time.Hour),
+		WorkerSandbox: &agent.Sandbox{Root: "/root", Home: "/root"}}, // a throwaway container: the pod's /root
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 	if _, err := os.Stat("/tmp/bitc-key-on-tmpfs"); err != nil {
 		t.Fatalf("the fetch did not see the key file on a tmpfs\n%s", log.String())

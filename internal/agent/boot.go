@@ -149,6 +149,10 @@ func runStage2(stdout io.Writer, p BootPayload, ln net.Listener) int {
 	if spec.Unprivileged && spec.TestRoot != "" {
 		o.System = PlainSystem{}
 		o.ResultsRoot, o.ToolsRoot, o.WorkRoot = spec.TestRoot+"/run", spec.TestRoot+"/tools", spec.TestRoot+"/work"
+	} else {
+		// A real worker: root in the pod (container boot, ssh --boot-stdin, sprites exec), whose ssh
+		// reads /root/.ssh. A test spec above is not a worker and gets no marker.
+		o.WorkerSandbox = &Sandbox{Root: "/root", Home: "/root"}
 	}
 	if spec.Port == -1 { // exec delivery: the marker, the key tmpfs and the keep-alive task live in fixed places
 		o.StateRoot, o.KeyRoot = "/var/lib/bitc", "/run/bitc-key"

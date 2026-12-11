@@ -487,19 +487,7 @@ func shred(key, dir string, unmount func() error) {
 		_ = unmount()
 	}
 	_ = os.RemoveAll(dir)
-	removeSSH(agentHome())
-}
-
-// agentHome is the passwd home of the agent's uid (ssh uses it, not $HOME, and stage 2 has no
-// $HOME), /root for uid 0, else $HOME.
-func agentHome() string {
-	if h, ok := homeFromPasswd("/etc/passwd", os.Getuid()); ok {
-		return h
-	}
-	if os.Getuid() == 0 {
-		return "/root"
-	}
-	return os.Getenv("HOME")
+	removeSSH() // only inside a worker sandbox (sandbox.go); the key and its dir are gone either way
 }
 
 // homeFromPasswd is the home of uid in a passwd-format file.
@@ -515,12 +503,6 @@ func homeFromPasswd(path string, uid int) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func removeSSH(home string) {
-	if home != "" && home != "/" {
-		_ = os.RemoveAll(filepath.Join(home, ".ssh"))
-	}
 }
 
 func tail(s string, n int) string {

@@ -476,7 +476,7 @@ func slotStage2(args []string, stdout io.Writer) int {
 	}
 	o := Options{Stdout: stdout, ResultsRoot: stateDir + "/results", ToolsRoot: tools, WorkRoot: slotPath(slots[0], "work"),
 		System: sys, NoServe: true, Deadline: time.Unix(p.Deadline, 0), StateRoot: slotPath(slots[0]), KeyRoot: slotPath(slots[0], "key"),
-		AfterCommand: sys.Reap, Code: p.Code, UploadLock: stateDir + "/upload.lock",
+		AfterCommand: sys.Reap, Code: p.Code, UploadLock: stateDir + "/upload.lock", WorkerSandbox: &Sandbox{Root: slotPath(slots[0]), Home: slotPath(slots[0], "home")},
 		HostCheck: func() error {
 			if err := delegateCgroup(); err != nil { // the check below only reads the subtree
 				return fmt.Errorf("cgroup: %w", err)
