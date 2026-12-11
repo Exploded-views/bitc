@@ -138,6 +138,6 @@ Generated from `internal/config/schema.go` by `go generate ./internal/config`. D
 | `providers.<type>.fallback_until` | `the provider's declaration ("resource" for a plugin)` |
 | `providers.<type>.send_env` | `the provider's declaration ("forced" for runpod; "forwarded" for a plugin)` |
 | `providers.<type>.breaker` | `{failures = 3, window = "60m"}` |
-| `providers.<type>.transport` | `{remote = "origin", ref_prefix = "refs/bitc/jobs/", known_hosts = <built-in>, kind = "git-push", max_bundle = "1GiB"}` |
+| `providers.<type>.transport` | `{remote = "origin", ref_prefix = "refs/bitc/jobs/", known_hosts = <built-in>, kind = "git-push", max_bundle = "1GiB"}`; `kind = "upload"` is valid for `ssh` and `runpod` only |
 | `providers.<type>.agent` | `{source = "release"}` |
 | `providers.<type>.artifacts` | `{max_compressed = "200MiB", max_unpacked = "2GiB", max_entries = 100000}` |

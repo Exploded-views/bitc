@@ -502,15 +502,15 @@ func quoteVal(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// decodeUpload reads transport.kind and transport.max_bundle (the upload transport, ssh only).
+// decodeUpload reads transport.kind and transport.max_bundle (the upload transport, ssh and runpod only).
 func decodeUpload(p *problems, file, key, typ string, pr *Provider, m map[string]any) {
 	if v, ok := m["kind"]; ok {
 		s, isStr := v.(string)
 		switch {
 		case !isStr || (s != TransportGitPush && s != TransportUpload):
 			p.addf("%s: %s.transport.kind = %s must be %q or %q", file, key, quoteAny(v), TransportGitPush, TransportUpload)
-		case s == TransportUpload && typ != "ssh":
-			p.addf("%s: %s.transport.kind = %q is valid on ssh only", file, key, s)
+		case s == TransportUpload && typ != "ssh" && typ != "runpod":
+			p.addf("%s: %s.transport.kind = %q is valid on ssh only", file, key, s) // runpod is the one other type that takes upload (the case above)
 		default:
 			pr.Transport.Kind = s
 		}

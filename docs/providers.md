@@ -99,6 +99,25 @@ no `{{`. The job does not see these variables: they belong to the pod, not to th
 `bitc config explain` shows the names with `<redacted>` values, and an error names the key, never
 the value. [spec.md](spec.md) section 8.7 has the rules.
 
+## Code upload (RunPod)
+
+`transport = { kind = "upload" }` in `[providers.runpod]` sends the job's commit to the pod
+itself instead of having the pod fetch a pushed ref. The default, `git-push`, is unchanged.
+
+With `upload`, bitc builds a git bundle of exactly the job's commit before it creates the pod (a
+bundle over `max_bundle`, default 1GiB, or a repository with no commit makes the job ineligible and
+creates nothing). The create request carries only the bundle's length, hash and ref name. No
+`deploy_secret` or clone URL is needed, no ref is pushed to any forge, and no forge credential
+reaches the pod. Once the pod's agent has started, bitc sends the bundle in one `PUT` to the pod's
+results server with the job's bearer token; the agent checks its length and hash and checks the
+commit out as the job user. A wrong-length or wrong-hash upload is refused and may be sent again;
+a second one after a good one is ignored.
+
+The agent waits up to 10 minutes after boot for the bundle (never past the job's deadline). If it
+does not arrive, or the pod refuses it, the job fails as an infrastructure setup failure: the pod
+is deleted, bitc exits 75 and nothing falls back to another provider. The bundle file is a private
+temporary file; bitc removes it as soon as it is sent and when the pod is deleted.
+
 ## Running them safely
 
 Remote providers leave resources that cost money if a job dies at the wrong moment, so run

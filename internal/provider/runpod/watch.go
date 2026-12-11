@@ -132,6 +132,18 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				if began && boots > 1 {
 					return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
 				}
+				// upload transport: the agent waits for the bundle, so it goes now, before BEGIN. Taken
+				// out of the map first: it is removed once sent and on every way out of here.
+				if up := takeUpload(h.ID); up != nil {
+					err := p.sendCode(ctx, h, up, j.Deadline.Add(-j.Timeout), hex.EncodeToString(j.Bearer[:]))
+					up.close()
+					if err != nil {
+						if ctx.Err() != nil {
+							return provider.Result{Began: began}, ctx.Err()
+						}
+						return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %v", h.ID, err)
+					}
+				}
 			case m.Kind == agent.MarkSetupFailed:
 				// the agent's class decides 69 (repo) or 75 (infra, missing or unparsable: m.Class
 				// is "" then); the host tears the pod down either way (spec 8.2, 8.4, 15.9)
