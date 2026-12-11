@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -459,7 +458,7 @@ func fetchCode(s Spec, work, keyDir, deployKey string, mount func(dir string) (f
 		if afterKeyWritten != nil {
 			afterKeyWritten()
 		}
-		cmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes -o BatchMode=yes", key, kh)
+		cmd := fmt.Sprintf("ssh -F /dev/null -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes -o BatchMode=yes", key, kh)
 		fetch = append([]string{"-c", "core.sshCommand=" + cmd}, fetch...)
 		defer shred(key, keyDir, unmount)
 	}
@@ -488,21 +487,6 @@ func shred(key, dir string, unmount func() error) {
 	}
 	_ = os.RemoveAll(dir)
 	removeSSH() // only inside a worker sandbox (sandbox.go); the key and its dir are gone either way
-}
-
-// homeFromPasswd is the home of uid in a passwd-format file.
-func homeFromPasswd(path string, uid int) (string, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Split(l, ":")
-		if len(f) >= 6 && f[2] == strconv.Itoa(uid) && f[5] != "" {
-			return f[5], true
-		}
-	}
-	return "", false
 }
 
 func tail(s string, n int) string {

@@ -13,9 +13,125 @@ import (
 // call it. No t.Parallel: the lookup is a package variable.
 func injectSandbox(t *testing.T, sb Sandbox) {
 	t.Helper()
-	prev := sandboxLookup
-	sandboxLookup = func() Sandbox { return sb }
-	t.Cleanup(func() { sandboxLookup = prev })
+	injectLookup(t, func() Sandbox { return sb })
+}
+
+// injectLookup installs fn as the lookup and marks it injected (see removeSSH's test backstop),
+// restoring both afterwards.
+func injectLookup(t *testing.T, fn func() Sandbox) {
+	t.Helper()
+	prev, prevInj := sandboxLookup, lookupInjected.Load()
+	sandboxLookup = fn
+	lookupInjected.Store(true)
+	t.Cleanup(func() { sandboxLookup = prev; lookupInjected.Store(prevInj) })
+}
+
+// withWorkerSandbox sets the process marker for this test and restores the previous one.
+func withWorkerSandbox(t *testing.T, sb *Sandbox) {
+	t.Helper()
+	prev := workerSandbox.Load()
+	workerSandbox.Store(sb)
+	t.Cleanup(func() { workerSandbox.Store(prev) })
+}
+
+// The worker markers are built by pure functions the entry points call.
+func TestWorkerMarkers(t *testing.T) {
+	if got := podSandbox(); *got != (Sandbox{Root: "/root", Home: "/root"}) {
+		t.Fatalf("pod marker %v", *got)
+	}
+	if got := stage2Sandbox(Spec{}); got == nil || *got != (Sandbox{Root: "/root", Home: "/root"}) {
+		t.Fatalf("a real spec's marker %v, want the pod's", got)
+	}
+	if got := stage2Sandbox(Spec{Unprivileged: true, TestRoot: "/t"}); got != nil {
+		t.Fatalf("a test-mode spec got the marker %v", *got)
+	}
+	if got := slotSandbox(3); *got != (Sandbox{Root: slotPath(3), Home: slotPath(3, "home")}) {
+		t.Fatalf("slot 3 marker %v", *got)
+	}
+	if got := slotSandbox(3); got.Home != got.Root+"/home" {
+		t.Fatalf("slot home %q is not Root/home (%q)", got.Home, got.Root)
+	}
+}
+
+// The ssh host's slot fetch runs as root. Its marker names the slot's own home, so the removal
+// takes that .ssh and never the host's /root/.ssh (standing here as a decoy root home).
+func TestSlotStage2RemovesOnlyTheSlotHome(t *testing.T) {
+	prevBase := slotBase
+	slotBase = t.TempDir()
+	t.Cleanup(func() { slotBase = prevBase })
+	sb := slotSandbox(2)
+	slotSSH := filepath.Join(sb.Home, ".ssh")
+	if err := os.MkdirAll(slotSSH, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slotSSH, "sentinel"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, rootSentinel := decoyHome(t) // the host's root home
+	injectSandbox(t, *sb)
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(keyDir, "key")
+	if err := os.WriteFile(key, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shred(key, keyDir, nil)
+	if present(slotSSH) {
+		t.Fatal("the slot home's .ssh survived the shred")
+	}
+	if !present(rootSentinel) {
+		t.Fatal("the host's root home lost its .ssh")
+	}
+}
+
+// The production lookup, called directly: with no worker marker it is empty whatever HOME says,
+// and the removal refuses. No real path is touched.
+func TestProductionLookupWithoutAMarkerRefuses(t *testing.T) {
+	withWorkerSandbox(t, nil)
+	home, sentinel := decoyHome(t)
+	for _, set := range []bool{false, true} {
+		if set {
+			t.Setenv("HOME", home)
+		} else {
+			t.Setenv("HOME", "")
+			_ = os.Unsetenv("HOME")
+		}
+		if got := realSandboxLookup(); got != (Sandbox{}) {
+			t.Fatalf("HOME set %v: lookup %v, want empty", set, got)
+		}
+		injectLookup(t, realSandboxLookup)
+		if removeSSH() || !present(sentinel) {
+			t.Fatalf("HOME set %v: removeSSH acted with no marker", set)
+		}
+	}
+}
+
+// With a marker recorded the production lookup returns it.
+func TestProductionLookupReturnsTheMarker(t *testing.T) {
+	withWorkerSandbox(t, &Sandbox{Root: "/r", Home: "/r/h"})
+	if got := realSandboxLookup(); got != (Sandbox{Root: "/r", Home: "/r/h"}) {
+		t.Fatalf("lookup %v", got)
+	}
+}
+
+// The process-wide backstop: in a test binary a lookup nobody injected never removes anything,
+// even with a marker that would allow it. The lookup is not even called.
+func TestRemoveSSHRefusesInATestBinaryWithoutAnInjectedLookup(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	prev, prevInj := sandboxLookup, lookupInjected.Load()
+	sandboxLookup = func() Sandbox { called = true; return Sandbox{Root: root, Home: home} }
+	lookupInjected.Store(false)
+	t.Cleanup(func() { sandboxLookup = prev; lookupInjected.Store(prevInj) })
+	if removeSSH() || called || !present(filepath.Join(home, ".ssh")) {
+		t.Fatal("removeSSH acted although no test injected the lookup")
+	}
 }
 
 // decoyHome makes a temp home holding a sentinel .ssh/known_hosts and returns the home and the sentinel.

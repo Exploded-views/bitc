@@ -50,6 +50,26 @@ func inContainer(t *testing.T) {
 	}
 }
 
+// plantSSHSentinel creates /root/.ssh/sentinel (the container's own root home, which inContainer
+// has vouched for) so a run that must remove /root/.ssh is observed doing it.
+func plantSSHSentinel(t *testing.T) {
+	t.Helper()
+	if err := os.MkdirAll("/root/.ssh", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("/root/.ssh/sentinel", []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireSSHGone fails when the sentinel planted before the run is still there.
+func requireSSHGone(t *testing.T) {
+	t.Helper()
+	if _, err := os.Lstat("/root/.ssh/sentinel"); err == nil {
+		t.Fatal("/root/.ssh/sentinel survived the run: the deploy key's ~/.ssh was not removed")
+	}
+}
+
 // bareRepo makes a bare repository under /srv with one commit (run.sh, sub/keep) at the job ref.
 func bareRepo(t *testing.T, script string) (cloneURL, sha string) {
 	t.Helper()
@@ -86,6 +106,7 @@ func TestPrivilegedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove("/tmp/bitc-privileged-key-seen")
+	plantSSHSentinel(t)
 	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\ncat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -v '^PWD$' | sort\n")
 	root, err := os.MkdirTemp("", "bitc-rig-")
 	if err != nil {
@@ -107,6 +128,7 @@ func TestPrivilegedAgent(t *testing.T) {
 		WorkerSandbox: &agent.Sandbox{Root: "/root", Home: "/root"}}, // a throwaway container: the pod's /root
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 
+	requireSSHGone(t)
 	t.Run("deploy_key_gone_before_first_repo_step", func(t *testing.T) {
 		if _, err := os.Stat("/tmp/bitc-privileged-key-seen"); err != nil {
 			t.Fatal("the fetch never saw the key file")
@@ -206,6 +228,7 @@ func TestPrivilegedAgentUmask077(t *testing.T) {
 	if err := os.WriteFile("/usr/sbin/ssh", []byte(fakeSSH), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	plantSSHSentinel(t)
 	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\necho hello\nexit 3\n")
 	root, err := os.MkdirTemp("", "bitc-rig-umask-")
 	if err != nil {
@@ -231,6 +254,7 @@ func TestPrivilegedAgentUmask077(t *testing.T) {
 	if code != 3 || string(out) != "10001\nhello\n" {
 		t.Fatalf("code %d, out %q, err %q\n%s", code, out, errB, log.String())
 	}
+	requireSSHGone(t)
 }
 
 // TestPrivilegedAgentUmask077Tools: under an inherited umask 077 (Main's Umask(022) not in effect) a
@@ -258,6 +282,7 @@ func TestPrivilegedAgentUmask077Tools(t *testing.T) {
 	sum := sha256.Sum256(gz.Bytes())
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gz.Bytes()) }))
 	defer srv.Close()
+	plantSSHSentinel(t)
 	cloneURL, sha := bareRepo(t, "#!/bin/sh\n"+toolsRoot+"/t/lib/x/y/hello.sh\nid -u\nexit 3\n")
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
@@ -279,6 +304,7 @@ func TestPrivilegedAgentUmask077Tools(t *testing.T) {
 	if code != 3 || string(out) != "toolout\n10001\n" {
 		t.Fatalf("code %d, out %q, err %q\n%s", code, out, errB, log.String())
 	}
+	requireSSHGone(t)
 }
 
 // TestPrivilegedAgentBootStdin: --boot-stdin through the real binary as root: stage 1 reads the
@@ -292,6 +318,7 @@ func TestPrivilegedAgentBootStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove("/tmp/bitc-privileged-key-seen")
+	plantSSHSentinel(t)
 	// The fetch is held so the agent can be inspected at a point that does not race: no child has
 	// changed its uid yet (Go forks with CLONE_VM, and a setuid in the child marks the agent's
 	// shared mm non-dumpable, after which /proc/<agent>/environ and fd are closed even to root
@@ -368,6 +395,7 @@ func TestPrivilegedAgentBootStdin(t *testing.T) {
 		}
 	}
 	waitErr := child.Wait()
+	requireSSHGone(t) // runStage2's pod marker removed /root/.ssh
 	t.Run("boot_stdin_agent_env_empty_and_no_listener", func(t *testing.T) {
 		if len(environ) != 0 || !bytes.Contains(cmdline, []byte("--stage2-stdin")) {
 			t.Fatalf("environ %q cmdline %q\n%s", environ, cmdline, log.String())
@@ -415,6 +443,7 @@ exec sh`, 1)
 	if err := os.WriteFile("/usr/sbin/ssh", []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	plantSSHSentinel(t)
 	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\n")
 	root, err := os.MkdirTemp("", "bitc-rig-key-")
 	if err != nil {
@@ -439,4 +468,5 @@ exec sh`, 1)
 	if code != 0 || strings.Contains(log.String(), "__BITC_SETUP_FAILED__") {
 		t.Fatalf("code %d: the key dir or its mount outlived the fetch\n%s", code, log.String())
 	}
+	requireSSHGone(t)
 }

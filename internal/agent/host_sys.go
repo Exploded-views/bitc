@@ -30,8 +30,12 @@ const (
 	cgRoot   = "/sys/fs/cgroup"
 )
 
+// slotBase is the state dir slotPath builds on; it is stateDir except in a test that redirects it
+// into a temp dir (no t.Parallel).
+var slotBase = stateDir
+
 func slotPath(i int, rest ...string) string {
-	return filepath.Join(append([]string{stateDir, "slots", strconv.Itoa(i)}, rest...)...)
+	return filepath.Join(append([]string{slotBase, "slots", strconv.Itoa(i)}, rest...)...)
 }
 
 func cgroupSlot(i int) string { return filepath.Join(cgRoot, "bitc", "slot-"+strconv.Itoa(i)) }

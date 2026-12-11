@@ -67,20 +67,6 @@ func TestUntarGzKeepsInsideRelativeSymlinks(t *testing.T) {
 	}
 }
 
-func TestHomeFromPasswd(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "passwd")
-	_ = os.WriteFile(p, []byte("root:x:0:0:root:/root:/bin/sh\nsvc:x:123:123::/var/lib/svc:/bin/false\n"), 0o600)
-	if h, ok := homeFromPasswd(p, 123); !ok || h != "/var/lib/svc" {
-		t.Fatal(h, ok)
-	}
-	if h, ok := homeFromPasswd(p, 0); !ok || h != "/root" {
-		t.Fatal(h, ok)
-	}
-	if _, ok := homeFromPasswd(p, 7); ok {
-		t.Fatal("found a uid that is not there")
-	}
-}
-
 func TestRemoveSSHRemovesTheGivenHomesDotSSH(t *testing.T) {
 	h := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(h, ".ssh"), 0o700)
