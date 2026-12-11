@@ -55,7 +55,7 @@ func (s *SlotSystem) EnsureJobUser() (int, int, string, error) {
 	if err != nil {
 		return 0, 0, "", err
 	}
-	return uid, gid, slotPath(s.first(), "home"), nil
+	return uid, gid, slotHome(s.first()), nil
 }
 
 // Chown changes ownership of the whole tree at path (links themselves, never their targets).

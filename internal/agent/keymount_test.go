@@ -46,6 +46,7 @@ func sshSpec(t *testing.T) Spec {
 
 func TestDeployKeyLivesOnlyOnTheMountedTmpfsAndIsGoneBeforeTheFetchReturns(t *testing.T) {
 	m := &mountRec{}
+	injectSandbox(t, Sandbox{}) // fetchCode reaches shred: no marker, so the home's .ssh is never touched
 	root := t.TempDir()
 	keyDir := filepath.Join(root, "key")
 	// no t.Parallel: the seam is a package global. It runs after the key is written and before the
@@ -78,6 +79,7 @@ func TestDeployKeyLivesOnlyOnTheMountedTmpfsAndIsGoneBeforeTheFetchReturns(t *te
 
 func TestDeployKeyMountFailureIsInfraAndNoKeyIsWritten(t *testing.T) {
 	m := &mountRec{fail: errors.New("operation not permitted")}
+	injectSandbox(t, Sandbox{}) // returns before shred today; injected so a later change cannot reach a real home
 	root := t.TempDir()
 	keyDir := filepath.Join(root, "key")
 	err := fetchCode(sshSpec(t), filepath.Join(root, "work"), keyDir, "SECRET-KEY-BYTES", m.mount)

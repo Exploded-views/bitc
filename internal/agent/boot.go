@@ -150,6 +150,9 @@ func runStage2(stdout io.Writer, p BootPayload, ln net.Listener) int {
 		o.System = PlainSystem{}
 		o.ResultsRoot, o.ToolsRoot, o.WorkRoot = spec.TestRoot+"/run", spec.TestRoot+"/tools", spec.TestRoot+"/work"
 	}
+	// A real worker: root in the pod (container boot, --boot-stdin on Sprites, sprites exec), whose
+	// ssh reads /root/.ssh. A test spec is not a worker and gets no marker (stage2Sandbox).
+	o.WorkerSandbox = stage2Sandbox(spec)
 	if spec.Port == -1 { // exec delivery: the marker, the key tmpfs and the keep-alive task live in fixed places
 		o.StateRoot, o.KeyRoot = "/var/lib/bitc", "/run/bitc-key"
 		sock := "/.sprite/api.sock"
