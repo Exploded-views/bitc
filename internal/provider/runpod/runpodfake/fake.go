@@ -49,6 +49,9 @@ type pod struct {
 	beginServed               bool // the BEGIN line was served to a reader (lost-after-begin)
 	resultServed              bool
 	forge                     bool // forge-result: the proxy answers result.json with a forged one
+
+	// costCenter is the id set by PUT /v2/cost-centers/<cc>/POD/<id>; "" until then.
+	costCenter string
 }
 
 type Fake struct {
@@ -110,7 +113,7 @@ func (f *Fake) URL() string       { return f.api.URL }
 func (f *Fake) ProxyAddr() string { return strings.TrimPrefix(f.proxy.URL, "http://") }
 
 // Behave arms a behaviour: transient-create, transient-create-twice (the same no-capacity answer on a create and on its one retry), create-500-twice, create-429-twice, create-500-after-create (makes the pod, answers 500), unavailable, slow-create,
-// list-500, list-500-after-create (the first list once a pod was made), billing-500, refuse-create (422 with a two-line message), restart-after-begin, restart-after-begin-no-boot (startedAt changes, the agent never boots again: build mode once the agent ref is gone), lost-after-begin, drop-log-tail, forge-result (the next created pod only: every result.json read of it is a forged document), logs-429-burst (the next 5 log reads answer 429, the first with Retry-After: 1), logs-stall-after-first (once a log line was served, since= queries return nothing, as the live API did 2026-10-23; tail queries still work); or
+// list-500, list-500-after-create (the first list once a pod was made), billing-500, refuse-create (422 with a two-line message), restart-after-begin, restart-after-begin-no-boot (startedAt changes, the agent never boots again: build mode once the agent ref is gone), lost-after-begin, drop-log-tail, forge-result (the next created pod only: every result.json read of it is a forged document), logs-429-burst (the next 5 log reads answer 429, the first with Retry-After: 1), logs-stall-after-first (once a log line was served, since= queries return nothing, as the live API did 2026-10-23; tail queries still work), attach-401 / attach-403 / attach-409 / attach-500 (the next cost-centre PUT answers that status and attributes nothing), attach-multiline (the next cost-centre PUT answers 403 with a message whose second line echoes the request env), attach-unattributed (the next cost-centre PUT answers 204 but attributes nothing), attach-other (the next cost-centre PUT answers 204 but puts the pod in another centre, OtherCostCenter), attach-hangup (the next two cost-centre PUTs are closed without a response: two, because a client may retry an idempotent request once on a reused connection), readback-500 (the next read of a pod that has a cost centre answers 500), delete-500 (the next DELETE of a pod answers 500 and leaves the pod); or
 // "hold <METHOD> <path>" (e.g. "hold POST /v2/pods"): every such call is recorded and does its
 // work (a create makes its pod), then its answer waits until Release or until the client gives
 // up. Race tests use it instead of fixed delays. "no-capacity <cpu id>" (e.g. "no-capacity cpu3c")
@@ -132,7 +135,7 @@ func (f *Fake) Behave(b string) {
 		f.holds[call] = make(chan struct{})
 		return
 	}
-	f.once[b] = map[string]int{"transient-create-twice": 2, "create-500-twice": 2, "create-429-twice": 2, "logs-429-burst": 5}[b]
+	f.once[b] = map[string]int{"transient-create-twice": 2, "create-500-twice": 2, "create-429-twice": 2, "logs-429-burst": 5, "attach-hangup": 2}[b]
 	if f.once[b] == 0 {
 		f.once[b] = 1
 	}
@@ -302,6 +305,8 @@ func (f *Fake) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprintf(w, `{"records":[{"totalAmount":%g}]}`, spend)
+	case r.Method == "PUT" && ccPath.MatchString(r.URL.Path):
+		f.attach(w, ccPath.FindStringSubmatch(r.URL.Path))
 	default:
 		m := podPath.FindStringSubmatch(r.URL.Path)
 		if m == nil {
@@ -324,6 +329,13 @@ func (f *Fake) route(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			f.kill(p)
 		case r.Method == "DELETE":
+			f.mu.Lock()
+			fail := f.take("delete-500")
+			f.mu.Unlock()
+			if fail { // the pod stays
+				w.WriteHeader(500)
+				return
+			}
 			f.kill(p)
 			f.mu.Lock()
 			p.gone = true
@@ -331,11 +343,82 @@ func (f *Fake) route(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 		default:
 			f.mu.Lock()
-			b, _ := json.Marshal(map[string]any{"id": p.ID, "name": p.Name, "status": p.Status, "createdAt": p.Created, "startedAt": p.Started, "env": p.Env})
+			if p.costCenter != "" && f.take("readback-500") {
+				f.mu.Unlock()
+				w.WriteHeader(500)
+				return
+			}
+			doc := map[string]any{"id": p.ID, "name": p.Name, "status": p.Status, "createdAt": p.Created, "startedAt": p.Started, "env": p.Env}
+			if p.costCenter != "" {
+				doc["costCenter"] = map[string]any{"id": p.costCenter}
+			}
+			b, _ := json.Marshal(doc)
 			f.mu.Unlock()
 			_, _ = w.Write(b)
 		}
 	}
+}
+
+// OtherCostCenter is the centre an attach-other behaviour puts a pod in.
+const OtherCostCenter = "othercentre000"
+
+// ccPath is PUT /v2/cost-centers/<cost centre>/<resource type>/<resource id>.
+var ccPath = regexp.MustCompile(`^/v2/cost-centers/([^/]+)/([^/]+)/([^/]+)$`)
+
+// attach puts a pod in a cost centre: 204, or what an armed attach-* behaviour says.
+func (f *Fake) attach(w http.ResponseWriter, m []string) {
+	f.mu.Lock()
+	p := f.pods[m[3]]
+	if p == nil || p.gone {
+		f.mu.Unlock()
+		w.WriteHeader(404)
+		return
+	}
+	status, body, hangup := 204, "", false
+	switch {
+	case f.take("attach-hangup"):
+		hangup = true
+	case f.take("attach-401"):
+		status = 401
+	case f.take("attach-403"):
+		status = 403
+	case f.take("attach-409"):
+		status = 409
+	case f.take("attach-500"):
+		status = 500
+	case f.take("attach-multiline"): // a 403 whose message has a second line that echoes the env
+		status, body = 403, `{"message":"billing scope missing\nsecond line env BITC_SPEC=secret-spec-value"}`
+	case f.take("attach-unattributed"): // answers 204, attributes nothing: the read-back must catch it
+	case f.take("attach-other"): // answers 204, but the pod is in another centre
+		p.costCenter = OtherCostCenter
+	default:
+		p.costCenter = m[1]
+	}
+	f.mu.Unlock()
+	if hangup {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		w.WriteHeader(500) // not hijackable (a held call): the closest answer
+		return
+	}
+	w.WriteHeader(status)
+	if body != "" {
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// CostCenter is the cost centre a pod was put in, "" when it has none.
+func (f *Fake) CostCenter(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.pods[id]; p != nil {
+		return p.costCenter
+	}
+	return ""
 }
 
 func (f *Fake) create(w http.ResponseWriter, r *http.Request) {

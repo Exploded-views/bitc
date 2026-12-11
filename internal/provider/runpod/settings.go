@@ -123,6 +123,9 @@ type Settings struct {
 	// PodEnv is [providers.runpod] pod_env: host-set variables for the pod env at create, never
 	// the job's (the agent builds the job env from the spec alone). Values are never logged.
 	PodEnv map[string]string
+	// CostCenter is [providers.runpod] cost_center: the RunPod cost-centre id every created pod is
+	// attributed to; "" attributes nothing (no extra call).
+	CostCenter string
 }
 
 // DecodeSettings decodes the provider-specific keys strictly (spec 8.5, 8.7).
