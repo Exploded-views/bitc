@@ -16,6 +16,7 @@
   "github.com/Exploded-views/bitc/internal/proc": 64.5,
   "github.com/Exploded-views/bitc/internal/proctest": 87.5,
   "github.com/Exploded-views/bitc/internal/provider": 56.3,
+  "github.com/Exploded-views/bitc/internal/provider/bundle": 82.8,
   "github.com/Exploded-views/bitc/internal/provider/fake": 0.0,
   "github.com/Exploded-views/bitc/internal/provider/plugin": 84.4,
   "github.com/Exploded-views/bitc/internal/provider/plugin/pin": 78.7,

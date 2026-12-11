@@ -114,6 +114,15 @@ func TestSH34_ConfigKindsUploadIsSSHOnlyAndMaxBundleBounds(t *testing.T) {
 			t.Errorf("%q must be valid: %+v", extra, r)
 		}
 	}
+	// runpod gained upload in 0.1.8: its transport.kind = "upload" is valid (any other non-ssh type is still refused below).
+	{
+		h := harness.New(t)
+		h.HostConfig("[pools.lint]\n[providers.runpod]\napi_key = \"k\"\ndaily_usd = 1\nimage = \"x\"\nsizes = {}\napi_base = \"http://127.0.0.1:9\"\nproxy_domain = \"127.0.0.1:9\"\n" +
+			"transport = { kind = \"upload\" }\n")
+		if r := h.Run("config", "check"); r.Code != 0 || strings.Contains(r.Stderr, "is valid on ssh") {
+			t.Errorf("runpod upload must be valid: %+v", r)
+		}
+	}
 	cases := []struct {
 		name string
 		o    shOpts
@@ -125,8 +134,8 @@ func TestSH34_ConfigKindsUploadIsSSHOnlyAndMaxBundleBounds(t *testing.T) {
 			`providers.ssh.transport.max_bundle = "9GiB" must be more than 0 and at most 8GiB`},
 		{"max_bundle zero", shOpts{extra: `transport = { kind = "upload", max_bundle = "0MiB" }` + "\n"}, `providers.ssh.transport.max_bundle = "0MiB"`},
 		{"max_bundle unit", shOpts{extra: `transport = { kind = "upload", max_bundle = "lots" }` + "\n"}, `providers.ssh.transport.max_bundle = "lots" must be a size`},
-		{"upload is ssh only", shOpts{fake: true, order: `"ssh", "fake", "local"`, host: `transport = { kind = "upload" }` + "\n"},
-			`providers.fake.transport.kind = "upload" is valid on ssh only`},
+		{"upload is ssh and runpod only", shOpts{fake: true, order: `"ssh", "fake", "local"`, host: `transport = { kind = "upload" }` + "\n"},
+			`providers.fake.transport.kind = "upload" is valid on ssh and runpod only`},
 	}
 	for _, c := range cases {
 		h := harness.New(t)

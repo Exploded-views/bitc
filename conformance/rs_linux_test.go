@@ -127,7 +127,7 @@ func TestRS5_HeadAndOtherMethods(t *testing.T) {
 }
 
 func TestRS6_RefusesWithoutA256BitBearer(t *testing.T) {
-	if _, err := agent.NewServer(t.TempDir(), make([]byte, 32)); err == nil {
+	if _, err := agent.NewServer(t.TempDir(), make([]byte, 32), nil); err == nil {
 		t.Fatal("an all-zero bearer was accepted")
 	}
 }
@@ -149,7 +149,7 @@ func rsServer(t *testing.T) (*httptest.Server, string) {
 	for name, body := range map[string]string{"out.log": "out", "err.log": "err", "result.json": "{}", "state.json": "{}", "artifacts.tar.gz": "a", "result.json.part": "p", "x.txt": "x"} {
 		_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
 	}
-	h, err := agent.NewServer(dir, rsBearer)
+	h, err := agent.NewServer(dir, rsBearer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ type rsMode struct {
 
 var rsModes = []rsMode{
 	{"http", func(t *testing.T, dir, path string) (int, string) {
-		h, err := agent.NewServer(dir, rsBearer)
+		h, err := agent.NewServer(dir, rsBearer, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

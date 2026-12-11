@@ -199,6 +199,10 @@ func decodeProviders(p *problems, e *Effective, file string, sections map[string
 				pr.Raw[k] = v
 			}
 		}
+		if typ == "runpod" && pr.Transport.Kind == TransportUpload && pr.Agent.Source == "build" && pr.Agent.ModuleDir == "" {
+			// the pod-built agent needs the deploy key and a forge ref that upload never sends
+			p.addf("%s: %s.transport.kind = \"upload\" cannot be combined with agent source = \"build\" with a commit and image (the pod would build the agent from a forge); use agent.module_dir or another agent source", file, key)
+		}
 		if isPlugin {
 			decodePluginPin(p, file, typ, pr, pluginRaw, raw["sizes"], env)
 		}
@@ -502,15 +506,15 @@ func quoteVal(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// decodeUpload reads transport.kind and transport.max_bundle (the upload transport, ssh only).
+// decodeUpload reads transport.kind and transport.max_bundle (the upload transport, ssh and runpod only).
 func decodeUpload(p *problems, file, key, typ string, pr *Provider, m map[string]any) {
 	if v, ok := m["kind"]; ok {
 		s, isStr := v.(string)
 		switch {
 		case !isStr || (s != TransportGitPush && s != TransportUpload):
 			p.addf("%s: %s.transport.kind = %s must be %q or %q", file, key, quoteAny(v), TransportGitPush, TransportUpload)
-		case s == TransportUpload && typ != "ssh":
-			p.addf("%s: %s.transport.kind = %q is valid on ssh only", file, key, s)
+		case s == TransportUpload && typ != "ssh" && typ != "runpod":
+			p.addf("%s: %s.transport.kind = %q is valid on ssh and runpod only", file, key, s)
 		default:
 			pr.Transport.Kind = s
 		}

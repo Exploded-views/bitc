@@ -249,8 +249,9 @@ type Transport struct {
 	Remote     string
 	RefPrefix  string
 	KnownHosts string // OpenSSH known_hosts text
-	// Kind is TransportGitPush (the default) or TransportUpload (ssh only: the commit goes to
-	// the host as a git bundle on the gate session). MaxBundle bounds that bundle.
+	// Kind is TransportGitPush (the default) or TransportUpload (ssh and runpod only: the commit
+	// goes to the host as a git bundle, on the gate session for ssh, by a PUT to the pod's results
+	// server for runpod). MaxBundle bounds that bundle.
 	Kind      string
 	MaxBundle Size
 }

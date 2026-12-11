@@ -19,6 +19,7 @@ import (
 
 	"github.com/Exploded-views/bitc/internal/agent"
 	"github.com/Exploded-views/bitc/internal/provider"
+	"github.com/Exploded-views/bitc/internal/provider/bundle"
 )
 
 // jobState is what Watch, Output and Fetch need of a launched job.
@@ -167,7 +168,7 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 		return provider.Handle{}, provider.Unmade(err)
 	}
 	key, code, err := "", (*agent.CodeUpload)(nil), error(nil)
-	var bun *bundle
+	var bun *bundle.Bundle
 	var bunFile *os.File
 	if p.upload() {
 		// the commit goes up on this session: no deploy key, no ref on a forge
@@ -180,11 +181,11 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 		}
 		defer bun.Close()
 		// open it now, before any slot lock or --prepare: a failure here creates nothing
-		if bunFile, err = os.Open(bun.path); err != nil {
+		if bunFile, err = os.Open(bun.Path); err != nil {
 			return provider.Handle{}, provider.Unmade(&provider.ErrIneligible{Why: "could not read the bundle: " + oneLine(err.Error())})
 		}
 		defer bunFile.Close()
-		code = &agent.CodeUpload{Kind: "upload", Len: bun.size, SHA256: bun.sha256, Ref: bun.ref}
+		code = &agent.CodeUpload{Kind: "upload", Len: bun.Size, SHA256: bun.SHA256, Ref: bun.Ref}
 	} else if key, err = p.readDeployKey(j.DeployKeyFile); err != nil {
 		return provider.Handle{}, provider.Unmade(err)
 	}
@@ -268,7 +269,7 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 	// C.5 step 5: the attach. From the moment the exec request is written the job is attached.
 	var runIn io.Reader = bytes.NewReader(frame)
 	if bun != nil { // exactly len bytes follow the frame, streamed from the file and never held in memory
-		runIn = io.MultiReader(runIn, io.LimitReader(bunFile, bun.size))
+		runIn = io.MultiReader(runIn, io.LimitReader(bunFile, bun.Size))
 	}
 	res, out, err = p.output(ctx, fmt.Sprintf("agent %s slot-boot --run %s %s %s", sha, slots, j.Name, attempt), runIn)
 	if err != nil {

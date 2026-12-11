@@ -41,6 +41,25 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 	var logBackoff time.Duration // the last 429 wait (unscaled); 0 after a good read
 	dbg := debugWatch()
 	offs := map[provider.Stream]int64{}
+	// uploadCode sends the upload transport's bundle, once: the agent waits for it. It is called at
+	// the BOOT marker and at the first verified state read, whichever comes first (the log stream is
+	// lossy, so BOOT may never show); the bundle is taken out of the map first, so a second call
+	// finds nothing, and it is removed once sent and on every way out of here.
+	uploadCode := func() (provider.Result, error) {
+		up := takeUpload(h.ID)
+		if up == nil {
+			return provider.Result{}, nil
+		}
+		err := p.sendCode(ctx, h, up, j.Deadline.Add(-j.Timeout), hex.EncodeToString(j.Bearer[:]))
+		up.close()
+		switch {
+		case err == nil:
+			return provider.Result{}, nil
+		case ctx.Err() != nil:
+			return provider.Result{Began: began}, ctx.Err()
+		}
+		return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
+	}
 	// tail copies what the results server has past the forwarded offsets into the sink (spec 8.7:
 	// after BEGIN the command's output comes from out.log and err.log by Range, about every 2s).
 	tail := func() {
@@ -132,6 +151,10 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				if began && boots > 1 {
 					return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
 				}
+				// upload transport: the agent waits for the bundle, so it goes now, before BEGIN
+				if res, err := uploadCode(); err != nil {
+					return res, err
+				}
 			case m.Kind == agent.MarkSetupFailed:
 				// the agent's class decides 69 (repo) or 75 (infra, missing or unparsable: m.Class
 				// is "" then); the host tears the pod down either way (spec 8.2, 8.4, 15.9)
@@ -183,6 +206,11 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			// counts only when its MAC, job and attempt verify. The exit it carries is a hint; the
 			// job's outcome is decided by the verified result.json (orchestrate complete).
 			if st, ok := p.verifiedState(ctx, h, j, &maxSeq, dbg); ok {
+				// a verified state proves the server is up and the MAC is right: the bundle goes now
+				// when the log stream has not shown BOOT (a no-op once it has been sent)
+				if res, err := uploadCode(); err != nil {
+					return res, err
+				}
 				ended := st.Phase == "ended" && st.Exit != nil
 				if !began && (st.Phase == "begun" || st.Phase == "ended") {
 					began = true
