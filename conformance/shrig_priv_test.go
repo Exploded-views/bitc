@@ -299,11 +299,11 @@ func (j *rigJob) run(script string) (string, string, int) {
 	return j.r.agentCtl("slot-boot --run "+j.Slots+" "+j.Name+" "+j.Nonce, j.frame(script, 2*time.Minute, 10*time.Minute))
 }
 
-// TestSH_SlotJobLeavesTheHostRootSSH runs a real slot job through the gate (the agent is built with
+// TestSH39_ASlotJobLeavesTheHostRootSSH runs a real slot job through the gate (the agent is built with
 // go build, so the real worker marker applies). The job's code fetch runs as root over ssh and
 // reads the host's /root/.ssh; after it the deploy key's ~/.ssh is removed, and that must be the
 // slot home's, never the host's /root/.ssh.
-func TestSH_SlotJobLeavesTheHostRootSSH(t *testing.T) {
+func TestSH39_ASlotJobLeavesTheHostRootSSH(t *testing.T) {
 	r := rig(t)
 	rootSSH := "/root/.ssh"
 	_, statErr := os.Lstat(rootSSH)
