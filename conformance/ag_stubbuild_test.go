@@ -86,7 +86,7 @@ func TestAG4_BuildStubFetchesThePinnedRefAndShredsTheKey(t *testing.T) {
 	if !strings.Contains(log, "fetch -q --depth=1 "+tbClone+" "+tbRef) {
 		t.Fatalf("fetch is not shallow on the ref:\n%s", log)
 	}
-	if !strings.Contains(log, "IdentitiesOnly=yes") || !strings.Contains(log, "StrictHostKeyChecking=yes") || !strings.Contains(log, "UserKnownHostsFile=") {
+	if !strings.Contains(log, "IdentitiesOnly=yes") || !strings.Contains(log, "StrictHostKeyChecking=yes") || !strings.Contains(log, "UserKnownHostsFile=") || !strings.Contains(log, "-F /dev/null") {
 		t.Fatalf("ssh options:\n%s", log)
 	}
 	if !strings.Contains(log, "keymode 600 dirmode 700") {

@@ -311,7 +311,7 @@ func TestSH_SlotJobLeavesTheHostRootSSH(t *testing.T) {
 	if err := os.MkdirAll(rootSSH, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rootSentinel := filepath.Join(rootSSH, "sentinel")
+	rootSentinel := filepath.Join(rootSSH, "sentinel-"+t.Name()+"-"+randHex(4))
 	if err := os.WriteFile(rootSentinel, []byte("host"), 0o600); err != nil {
 		t.Fatal(err)
 	}
