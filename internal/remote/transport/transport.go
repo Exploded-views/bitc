@@ -112,7 +112,7 @@ func Push(ctx context.Context, j *remote.Job) (func(), error) {
 	}, nil
 }
 
-// upload is the transport of kind "upload" (ssh only): nothing is pushed and no ref exists on any
+// upload is the transport of kind "upload" (ssh and runpod): nothing is pushed and no ref exists on any
 // remote. It only pins the commit; the provider bundles it and sends it on its own session.
 func upload(j *remote.Job) (func(), error) {
 	sha, err := exec.Command("git", "-C", j.P.Eff.Worktree, "rev-parse", "HEAD").Output()

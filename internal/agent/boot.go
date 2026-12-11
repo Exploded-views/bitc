@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,15 @@ func MainIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	dl, _ := strconv.ParseInt(os.Getenv("BITC_DEADLINE"), 10, 64)
 	p := BootPayload{Spec: os.Getenv("BITC_SPEC"), Deadline: dl, DeployKey: os.Getenv("BITC_DEPLOY_KEY"),
 		Provider: os.Getenv("BITC_PROVIDER_TYPE"), ResourceID: os.Getenv("RUNPOD_POD_ID"), ScopedKey: os.Getenv("RUNPOD_API_KEY"), APIBase: os.Getenv("BITC_API_BASE")}
+	if raw := os.Getenv("BITC_CODE"); raw != "" { // the RunPod upload transport: the bundle's length, hash and ref
+		c, err := decodeCodeEnv(raw, spec.Job)
+		if err != nil {
+			fmt.Fprintln(stdout, "bitc agent: no usable BITC_CODE:", err)
+			ln.Close()
+			return 69
+		}
+		p.Code = c
+	}
 	b, _ := json.Marshal(p)
 	// MFD_CLOEXEC: the original never survives the exec; only the dup on fd 3 does.
 	fd, err := unix.MemfdCreate("bitc-boot", unix.MFD_CLOEXEC)
@@ -113,6 +123,23 @@ func MainIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	self, _ := os.Readlink("/proc/self/exe")
 	return toErr(syscall.Exec(self, []string{self, "__agent", "--stage2"}, []string{}))
+}
+
+// decodeCodeEnv parses BITC_CODE (base64 of the CodeUpload JSON) and applies the upload rules that
+// need no bundle byte: kind, length, hash and ref.
+func decodeCodeEnv(raw, job string) (*CodeUpload, error) {
+	b, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, errors.New("not base64")
+	}
+	var c CodeUpload
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, errors.New("not JSON")
+	}
+	if err := validateCode(&c, job, maxMaxBundle); err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func toErr(err error) int { fmt.Fprintln(os.Stderr, "bitc agent: re-exec:", err); return 69 }
@@ -166,6 +193,12 @@ func runStage2(stdout io.Writer, p BootPayload, ln net.Listener) int {
 		}
 		if k := p.KeepAlive; k != nil {
 			o.KeepAlive = &KeepAliveConf{Sock: sock, Expire: time.Duration(k.Expire), Renew: time.Duration(k.Renew)}
+		}
+	}
+	if p.Code != nil && ln != nil && spec.Port != -1 { // container mode: the bundle arrives by PUT on the results server
+		o.Code, o.UploadLock = p.Code, filepath.Join(o.ResultsRoot, ".upload.lock")
+		if spec.Unprivileged && spec.TestRoot != "" { // a fake pod: the test machine's free space says nothing about a pod's disk
+			o.Upload.Statfs = func(string) (uint64, uint64, error) { return 1 << 40, 1 << 30, nil }
 		}
 	}
 	if fac, ok := provider.Get(p.Provider); ok && fac.SelfDelete != nil {

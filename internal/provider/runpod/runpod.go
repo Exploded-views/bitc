@@ -41,6 +41,10 @@ type Provider struct {
 	http  *http.Client
 	test  bool                              // [test] http_results
 	scale func(time.Duration) time.Duration // [test] time_scale for the fixed 15s/60s intervals
+	// worktree is the repository the upload transport bundles the job's commit from.
+	worktree string
+	// eff locates the accounting dir the upload bundle is kept under.
+	eff *config.Effective
 }
 
 func New(core *config.Provider, eff *config.Effective) (*Provider, error) {
@@ -50,7 +54,7 @@ func New(core *config.Provider, eff *config.Effective) (*Provider, error) {
 	}
 	hc := &http.Client{}
 	return &Provider{core: core, set: s, api: &client{base: strings.TrimRight(s.APIBase, "/"), key: core.APIKey, http: hc, timeout: requestBound(eff.Scale)},
-		http: hc, test: eff.Test != nil && eff.Test.HTTPResults, scale: eff.Scale}, nil
+		http: hc, test: eff.Test != nil && eff.Test.HTTPResults, scale: eff.Scale, worktree: eff.Worktree, eff: eff}, nil
 }
 
 func (p *Provider) Info() provider.Info {
@@ -111,7 +115,7 @@ func (p *Provider) createBodyIn(j *provider.JobSpec, as agent.Spec, z CPU, centr
 	} else {
 		env["BITC_AGENT_URL"] = j.AgentURL
 	}
-	if j.DeploySecret != "" {
+	if j.DeploySecret != "" && !p.upload() { // upload: no forge credential on the pod
 		env["BITC_DEPLOY_KEY"] = "{{ RUNPOD_SECRET_" + j.DeploySecret + " }}"
 	}
 	body := map[string]any{ // the REST v2 shape (spec 8.7); the v1 keys are refused with a 422
@@ -141,6 +145,21 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 	as := AgentSpec(j)
 	if !as.Unprivileged || as.TestRoot == "" { // a fake pod binds any free loopback port
 		as.Port = p.set.Port
+	}
+	// Upload transport: the bundle is built before the first POST, so an input problem creates
+	// nothing. It stays on disk until Watch has sent it, or Teardown, or a failed Launch removes it.
+	var up *upload
+	var bundleCode string
+	if p.upload() {
+		var err error
+		if up, bundleCode, err = p.makeUpload(ctx, j, as.Job); err != nil {
+			return provider.Handle{}, provider.Unmade(err)
+		}
+		defer func() {
+			if up != nil { // not handed to the job record: no pod holds it
+				up.close()
+			}
+		}()
 	}
 	chain := p.set.Sizes[j.SizeKey].Chain()
 	// The walk is type-major: every data centre of the preferred CPU type before the next type, so
@@ -182,6 +201,9 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 		if err != nil {
 			return provider.Handle{}, err
 		}
+		if bundleCode != "" {
+			body["env"].(map[string]string)["BITC_CODE"] = bundleCode
+		}
 		code, resp, err = p.api.do(ctx, "POST", "/v2/pods", body)
 		if err != nil {
 			return provider.Handle{}, &provider.ErrTransient{Why: "create: " + err.Error()}
@@ -219,7 +241,11 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 	}
 	jobsMu.Lock()
 	jobs[pod.ID] = j
+	if up != nil {
+		uploads[pod.ID] = up
+	}
 	jobsMu.Unlock()
+	up = nil // the job record owns the bundle now
 	return provider.Handle{ID: pod.ID, Name: j.Name, ResultsURL: p.resultsURL(pod.ID), USDPerHour: used.USDPerHour, Note: note}, nil
 }
 
@@ -328,6 +354,9 @@ func (p *Provider) Owner(ctx context.Context, id string) (string, error) {
 }
 
 func (p *Provider) Teardown(ctx context.Context, id string) error {
+	if up := takeUpload(id); up != nil { // the bundle never outlives the pod
+		up.close()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	code, _, err := p.api.do(ctx, "DELETE", "/v2/pods/"+id, nil)

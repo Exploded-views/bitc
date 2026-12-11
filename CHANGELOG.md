@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The `upload` code transport now works on RunPod. With `transport = { kind = "upload" }` in
+  `[providers.runpod]`, bitc bundles exactly the job's commit (bounded by `max_bundle`) and sends it
+  to the pod over its results server once the agent has started: no ref is pushed, and no deploy key
+  or other forge credential reaches the pod. A bundle that cannot be built creates no pod; one that
+  is not accepted in time fails the job with exit 75 and no fallback. `upload` is refused (exit 78)
+  together with an agent the pod builds from a commit and image; `agent.module_dir` builds work.
+
 ### Changed
 
 - The deploy-key fetch on the git-push transport, including the `agent = { source = "build" }`

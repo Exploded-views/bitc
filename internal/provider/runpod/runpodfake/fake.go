@@ -713,6 +713,8 @@ func (f *Fake) logs(w http.ResponseWriter, r *http.Request, p *pod) {
 var proxyPath = regexp.MustCompile(`^/([^/]+)-([0-9]+)(/v1/.*)$`)
 
 // serveProxy forwards /<pod>-<port>/v1/<file> to the pod's agent (its port is in <TestRoot>/port).
+// Any method goes through with its headers and body (the reverse proxy streams a PUT such as the
+// upload transport's /v1/code.bundle as it does a GET); only the bearer check is the agent's.
 func (f *Fake) serveProxy(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.proxied = append(f.proxied, r.Header.Get("Authorization"))

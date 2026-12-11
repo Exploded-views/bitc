@@ -847,7 +847,8 @@ stdin is `/dev/null`. **`allow`** entries are argv prefixes, matched (and sent) 
 `argv[0]` reduced to its basename: a plain entry matches exactly; one ending in `"--"` also allows
 `-- <args>`; one ending in `"*"` allows any trailing args.
 
-**Code transport** (`git-push`, the only v1 transport). Clone URL: the repo grant's `clone_url`,
+**Code transport** (`git-push`, the default; `upload` is the other, valid on `ssh` and `runpod` only,
+see below). Clone URL: the repo grant's `clone_url`,
 else derived from `transport.remote`: `https://[userinfo@]<host>/<path>[.git]` →
 `git@<host>:<path>.git` (userinfo never sent; a port → ineligible, set `clone_url`); SSH and
 scp-style URLs are used minus any password. `repo_id` = 16 hex of sha256 of that URL. The clone
@@ -859,6 +860,24 @@ checks the tip is the sha. Default prefix `refs/bitc/jobs/` (no
 branch CI fires; `refs/heads/bitc/` if the forge refuses custom refs). The ref is deleted once the
 command starts; the sweeper removes own refs older than 3h. Refs on a public forge are
 world-readable until deleted.
+
+**Upload transport** (`transport.kind = "upload"`, `ssh` and `runpod` only; `transport.max_bundle`,
+default 1GiB, bounds the bundle). Nothing is pushed and no ref exists on any forge: the host bundles
+exactly the job's commit (`refs/bitc/upload/<job>`) and sends it to the job's host, which checks its
+length and sha256 and checks the commit out as the job user; no deploy key is used. On `ssh` the
+bundle follows the boot frame on the gate session. On `runpod` the create env carries `BITC_CODE`
+(base64 of the JSON `{kind, len, sha256, ref}`; not secret) and no `BITC_DEPLOY_KEY` reference, and
+once the `__BITC_BOOT__` marker is seen (or the first verified state is read) the host sends `PUT <results URL>code.bundle` with the job's
+bearer and the exact `Content-Length`. That is the results server's only write route: it takes one
+bundle (204); a wrong length or hash is 400 and may be retried; a second upload after a good one, or
+one after the code step began, is 409 (the host counts 409 as received); a PUT while another is still
+streaming is 503 (retryable); free space under the work root below 3 times the length plus 1 GiB is
+507. The host retries only network errors and 502/503/504 until the start timeout. The host sends
+the bundle once, as soon as it sees the boot marker or reads the first verified state, whichever
+comes first. The agent waits for the bundle until the earlier of boot plus 10 minutes and the
+deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a
+fallback. The host keeps the bundle under the accounting dir (`remote/runpod/upload`) and removes it
+once sent and at teardown.
 
 **Remote env**, built from empty: forwarded (repo `forward_env` ∩ host `forward_env_allow`; a name
 containing, in any case, `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASS`, `CREDENTIAL`, `AUTH`, `DSN`,
@@ -985,8 +1004,12 @@ end 65, a missing file or job 66, all with nothing on stdout. `--root` defaults 
 
 **Results server** (providers with HTTPS ingress): only `GET|HEAD /v1/{state.json,out.log,
 err.log,artifacts.tar.gz,result.json}` with `Range`, only with `Authorization: Bearer <B>`
-(constant-time compare, never in a URL); otherwise 404 without body, or 405 for other methods. B
-is never logged and K never leaves the spec; logs carry only M.
+(constant-time compare, never in a URL); otherwise 404 without body, or 405 for other methods. The
+one write route is `PUT /v1/code.bundle`, served only when the agent was given `BITC_CODE` (the
+upload transport described under the code transport): with the bearer and the exact `Content-Length` it answers 204 stored,
+400 wrong length or hash, 409 already received or closed, 503 another PUT is streaming, 507 not
+enough disk; a PUT to any other path or without the bearer is 404 without body, and with no
+`BITC_CODE` every PUT is 405. B is never logged and K never leaves the spec; logs carry only M.
 
 **Host side.** Output streams as `Watch` delivers it; on exit `Output` completes each stream to
 `result.json`'s byte counts (printing the V4 note) and checks the sha256s. `result.json` counts only
