@@ -9,7 +9,8 @@ import (
 )
 
 // TestFetchSSHCommandIsPinnedAndIgnoresSSHConfig parses the core.sshCommand fetchCode uses: no ssh
-// config, one identity (the deploy key), strict host-key checking against the job's known_hosts.
+// config, one identity (the deploy key), strict host-key checking against the job's known_hosts
+// only (the system-wide known_hosts is off).
 func TestFetchSSHCommandIsPinnedAndIgnoresSSHConfig(t *testing.T) {
 	key := "/tmp/keydir/key"
 	kh := "/tmp/keydir/known_hosts"

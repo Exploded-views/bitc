@@ -9,9 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The code fetch's ssh now runs with `-F /dev/null`, so ssh config files no longer apply to it.
-  This includes `ProxyCommand` or `ProxyJump` in `/root/.ssh/config` or `/etc/ssh/ssh_config`: a
-  host that reaches its git server only through such a setting must reach it another way.
+- The deploy-key fetch on the git-push transport, including the `agent = { source = "build" }`
+  stub's fetch, now ignores ssh config files (the agent user's `~/.ssh/config` and
+  `/etc/ssh/ssh_config`). An ssh-provider host or a custom pod image that reaches the git server
+  only through a `ProxyCommand`, `ProxyJump`, `Port` or `Hostname` in ssh config must reach it
+  directly. Host keys are still checked strictly, against bitc's pinned known_hosts only (the
+  system known-hosts file is no longer consulted), and the deploy key is the only identity offered.
 
 ### Fixed
 
