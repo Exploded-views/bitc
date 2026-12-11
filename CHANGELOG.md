@@ -26,6 +26,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a Linux machine removed that user's `~/.ssh`. The removal now happens only inside a bitc worker's
   own sandbox (a pod's `/root`, an ssh slot's home). The upload transport was never affected.
 
+### Security
+
+- Builds and CI use Go 1.27.5, which fixes the standard-library `net/http` advisory
+  GO-2026-7052 that `govulncheck` reports in Go 1.27.4. Releases 0.1.0 through 0.1.7 were built
+  with an affected Go; the next release is built with 1.27.5.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added
