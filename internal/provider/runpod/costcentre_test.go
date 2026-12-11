@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Exploded-views/bitc/internal/provider"
 	"github.com/Exploded-views/bitc/internal/provider/runpod/runpodfake"
@@ -349,20 +349,13 @@ func TestCostCentreCancelDuringAttachStillDeletesThePod(t *testing.T) {
 		h, err := p.Launch(ctx, jobFor("cpu8"))
 		done <- result{h, err}
 	}()
-	deadline := time.Now().Add(20 * time.Second)
+	// Wait for the hold by yielding, with no clock: go test's own timeout is the safety net (TIM1).
 	for !f.Held(call) {
-		if time.Now().After(deadline) {
-			t.Fatal("the attach PUT never reached its hold")
-		}
-		time.Sleep(10 * time.Millisecond)
+		runtime.Gosched()
 	}
 	cancel()
-	select {
-	case r := <-done:
-		wantAttached(t, "cancel", p, r.h, r.err, "transient", "pod deleted")
-	case <-time.After(30 * time.Second):
-		t.Fatal("Launch did not return after the cancel")
-	}
+	r := <-done
+	wantAttached(t, "cancel", p, r.h, r.err, "transient", "pod deleted")
 	noLivePods(t, "cancel", f)
 }
 
