@@ -194,6 +194,9 @@ func runStage2(stdout io.Writer, p BootPayload, ln net.Listener) int {
 	}
 	if p.Code != nil && ln != nil && spec.Port != -1 { // container mode: the bundle arrives by PUT on the results server
 		o.Code, o.UploadLock = p.Code, filepath.Join(o.ResultsRoot, ".upload.lock")
+		if spec.Unprivileged && spec.TestRoot != "" { // a fake pod: the test machine's free space says nothing about a pod's disk
+			o.Upload.Statfs = func(string) (uint64, uint64, error) { return 1 << 40, 1 << 30, nil }
+		}
 	}
 	if fac, ok := provider.Get(p.Provider); ok && fac.SelfDelete != nil {
 		o.SelfDelete = selfDeleteHook(spec, p, fac.SelfDelete, stdout)

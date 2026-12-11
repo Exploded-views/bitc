@@ -127,12 +127,23 @@ func TestServerServesGrowingLogsThenTheCommittedFile(t *testing.T) {
 // chowning to root.
 func intakeFixture(t *testing.T, bundle []byte, withIntake bool) (*httptest.Server, string, *Intake) {
 	t.Helper()
+	return intakeFixtureWith(t, bundle, withIntake, nil)
+}
+
+// intakeFixtureWith is intakeFixture with a change to the upload seams (free space is plenty unless
+// tune says otherwise).
+func intakeFixtureWith(t *testing.T, bundle []byte, withIntake bool, tune func(*UploadEnv)) (*httptest.Server, string, *Intake) {
+	t.Helper()
 	dir := t.TempDir()
 	var in *Intake
 	if withIntake {
 		sum := sha256.Sum256(bundle)
-		in = NewIntake(dir, CodeUpload{Kind: "upload", Len: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:]), Ref: "refs/bitc/upload/j1"},
-			UploadEnv{OwnerUID: os.Getuid(), Fchown: func(int, int, int) error { return nil }})
+		env := UploadEnv{OwnerUID: os.Getuid(), Fchown: func(int, int, int) error { return nil },
+			Statfs: func(string) (uint64, uint64, error) { return 1 << 40, 1 << 20, nil }}
+		if tune != nil {
+			tune(&env)
+		}
+		in = NewIntake(dir, CodeUpload{Kind: "upload", Len: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:]), Ref: "refs/bitc/upload/j1"}, env)
 	}
 	h, err := NewServer(dir, bearer, in)
 	if err != nil {
@@ -271,6 +282,108 @@ func TestServerIntakeRefusesAfterClose(t *testing.T) {
 	}
 	if k := uploadKept(t, dir); len(k) != 0 {
 		t.Errorf("kept %v", k)
+	}
+}
+
+// putAsync sends the bundle from a goroutine and delivers the status on the returned channel.
+func putAsync(url, auth string, body []byte) <-chan int {
+	out := make(chan int, 1)
+	go func() {
+		req, err := http.NewRequest("PUT", url+"/v1/code.bundle", bytes.NewReader(body))
+		if err != nil {
+			out <- -1
+			return
+		}
+		req.Header.Set("Authorization", auth)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			out <- -1
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		out <- resp.StatusCode
+	}()
+	return out
+}
+
+// A PUT while another one is streaming is 503 (the sender may retry), not 409 (which the host
+// counts as delivered); the stream in progress still finishes and stores the bundle.
+func TestServerIntakeAnswers503ToAPutWhileAnotherStreams(t *testing.T) {
+	bundle := []byte("0123456789")
+	reached, release := make(chan struct{}), make(chan struct{})
+	s, dir, in := intakeFixtureWith(t, bundle, true, func(e *UploadEnv) {
+		e.Raced = func() { close(reached); <-release } // runs inside the first PUT, which is busy
+	})
+	first := putAsync(s.URL, goodBearer(), bundle)
+	<-reached
+	if c := put(t, s.URL, goodBearer(), bundle); c != 503 {
+		t.Errorf("PUT while another streams: %d, want 503", c)
+	}
+	close(release)
+	if c := <-first; c != 204 {
+		t.Fatalf("the first PUT: %d, want 204", c)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, ".bitc-upload", "code.bundle")); !bytes.Equal(got, bundle) {
+		t.Errorf("stored %q", got)
+	}
+	select {
+	case <-in.Done():
+	default:
+		t.Error("Done is not closed")
+	}
+	if c := put(t, s.URL, goodBearer(), bundle); c != 409 {
+		t.Errorf("PUT after a stored bundle: %d, want 409", c)
+	}
+}
+
+// Close while a PUT streams: that PUT is discarded (409) and nothing is kept.
+func TestServerIntakeDiscardsAPutThatEndsAfterClose(t *testing.T) {
+	bundle := []byte("0123456789")
+	reached, release := make(chan struct{}), make(chan struct{})
+	s, dir, in := intakeFixtureWith(t, bundle, true, func(e *UploadEnv) {
+		e.Raced = func() { close(reached); <-release }
+	})
+	first := putAsync(s.URL, goodBearer(), bundle)
+	<-reached
+	in.Close()
+	close(release)
+	if c := <-first; c != 409 {
+		t.Errorf("the PUT that ended after Close: %d, want 409", c)
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+	select {
+	case <-in.Done():
+		t.Error("Done closed after Close")
+	default:
+	}
+}
+
+// Too little free space under the work root is 507 before anything is created.
+func TestServerIntakeRefusesWithTooLittleDisk(t *testing.T) {
+	bundle := []byte("0123456789")
+	asked := make(chan string, 1)
+	s, dir, in := intakeFixtureWith(t, bundle, true, func(e *UploadEnv) {
+		e.Statfs = func(path string) (uint64, uint64, error) {
+			asked <- path
+			return 3*uint64(len(bundle)) + uploadSpare - 1, 1 << 20, nil // one byte short
+		}
+	})
+	if c := put(t, s.URL, goodBearer(), bundle); c != http.StatusInsufficientStorage {
+		t.Errorf("PUT with too little disk: %d, want 507", c)
+	}
+	if got := <-asked; got != dir {
+		t.Errorf("statfs asked about %q, want the work root %q", got, dir)
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+	select {
+	case <-in.Done():
+		t.Error("Done closed without a bundle")
+	default:
 	}
 }
 

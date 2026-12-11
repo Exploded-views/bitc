@@ -7,29 +7,51 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Exploded-views/bitc/internal/agent"
 	"github.com/Exploded-views/bitc/internal/config"
 	"github.com/Exploded-views/bitc/internal/provider"
 	"github.com/Exploded-views/bitc/internal/provider/bundle"
+	"github.com/Exploded-views/bitc/internal/state"
 )
 
 // The upload transport on RunPod: the job's commit goes to the pod as a git bundle. Launch builds
 // the bundle and puts its length, hash and ref in the create env (BITC_CODE; no forge credential is
 // sent); Watch PUTs the bytes to the pod's results server once the agent has booted.
 
-// upload is the job's bundle on the host: the directory that holds it (removed whole) and the file.
+// upload is the job's bundle on the host: its private directory (removed whole) and the file.
 type upload struct {
-	root string // private temp directory; everything of the bundle is inside it
-	b    *bundle.Bundle
+	b *bundle.Bundle
 }
 
 // close removes the bundle and its directory. It is safe on nil and on a second call.
 func (u *upload) close() {
-	if u != nil && u.root != "" {
-		_ = os.RemoveAll(u.root)
+	if u != nil {
+		u.b.Close()
+	}
+}
+
+// uploadStale is how old a leftover bundle directory must be before the next upload sweeps it: a
+// bundle lives from the create to the send (minutes), so one this old belongs to a bitc that died.
+const uploadStale = 24 * time.Hour
+
+// sweepUploads removes the upload-* directories of dir that were last changed before now - stale.
+func sweepUploads(dir string, stale time.Duration) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "upload-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > stale {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
@@ -50,27 +72,31 @@ func (p *Provider) upload() bool {
 	return p.core != nil && p.core.Transport.Kind == config.TransportUpload
 }
 
-// makeUpload bundles exactly j.Sha from the work tree, bounded by max_bundle, into a private temp
-// directory, and returns it with the BITC_CODE value: base64 of the JSON agent.CodeUpload. The
-// value is a length, a hash and a ref name, so it is not secret. job is the id the agent's spec
-// carries; the agent requires the ref to be provider.UploadRef(job). Every error is an input error
-// (nothing was created).
+// makeUpload bundles exactly j.Sha from the work tree, bounded by max_bundle, into a private
+// directory under the accounting dir (<account>/remote/runpod/upload, as the ssh provider does), and
+// returns it with the BITC_CODE value: base64 of the JSON agent.CodeUpload. The value is a length, a
+// hash and a ref name, so it is not secret. job is the id the agent's spec carries; the agent
+// requires the ref to be provider.UploadRef(job). Every error is an input error (nothing was
+// created). Bundle directories a dead bitc left behind (older than a day) are swept first.
 func (p *Provider) makeUpload(ctx context.Context, j *provider.JobSpec, job string) (*upload, string, error) {
-	root, err := os.MkdirTemp("", "bitc-runpod-upload-")
-	if err != nil {
-		return nil, "", &provider.ErrIneligible{Why: "could not make the upload directory: " + err.Error()}
+	if p.eff == nil {
+		return nil, "", &provider.ErrIneligible{Why: "no accounting directory for the upload"}
 	}
-	u := &upload{root: root}
+	acct, err := state.AccountDir(p.eff)
+	if err != nil {
+		return nil, "", &provider.ErrUnavailable{Why: err.Error(), Local: true}
+	}
+	dir := filepath.Join(acct, "remote", "runpod", "upload")
+	sweepUploads(dir, uploadStale)
 	max := p.core.Transport.MaxBundle
 	if max <= 0 {
 		max = config.DefaultMaxBundle
 	}
-	b, err := bundle.Make(ctx, p.worktree, root, job, j.Sha, max)
+	b, err := bundle.Make(ctx, p.worktree, dir, job, j.Sha, max)
 	if err != nil {
-		u.close()
 		return nil, "", err
 	}
-	u.b = b
+	u := &upload{b: b}
 	raw, err := json.Marshal(agent.CodeUpload{Kind: "upload", Len: b.Size, SHA256: b.SHA256, Ref: provider.UploadRef(job)})
 	if err != nil {
 		u.close()
@@ -88,8 +114,8 @@ func (p *Provider) scaled(d time.Duration) time.Duration {
 }
 
 // sendCode PUTs the bundle to <results URL>code.bundle with the job's bearer until the pod takes it
-// or until passes. 204 (and 201) is done; 409 means the pod already has a bundle, which is done
-// too. A network error or 502/503/504 (the proxy is not ready yet) is retried; any other answer
+// or until passes. 204 is done; 409 means the pod already has this job's bundle (or no longer takes
+// one), which is done too. A network error or 502/503/504 (the proxy is not ready yet) is retried; any other answer
 // ends it.
 func (p *Provider) sendCode(ctx context.Context, h provider.Handle, u *upload, until time.Time, bearer string) error {
 	if p.http == nil || h.ResultsURL == "" {
@@ -97,11 +123,11 @@ func (p *Provider) sendCode(ctx context.Context, h provider.Handle, u *upload, u
 	}
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
-	last := "no answer"
+	var last string
 	for {
 		code, err := p.putOnce(ctx, h.ResultsURL+"code.bundle", u, bearer)
 		switch {
-		case err == nil && (code == http.StatusNoContent || code == http.StatusCreated || code == http.StatusConflict):
+		case err == nil && (code == http.StatusNoContent || code == http.StatusConflict):
 			return nil
 		case err == nil && code != http.StatusBadGateway && code != http.StatusServiceUnavailable && code != http.StatusGatewayTimeout:
 			return fmt.Errorf("the pod answered HTTP %d", code)

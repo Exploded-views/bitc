@@ -26,7 +26,9 @@ var liveLogs = map[string]bool{"out.log": true, "err.log": true}
 // anything else is 404 without a body, other methods 405 (spec 8.4).
 //
 // in, when set, is the one-shot code intake behind PUT /v1/code.bundle (same bearer; 204 stored,
-// 400 wrong length or hash, 409 already received, in progress or closed). With in nil a PUT is 405.
+// 400 wrong length or hash, 409 already received or closed, 503 another PUT is streaming, 507 too
+// little disk). With in set, a PUT to any other path, or without the bearer, is 404 without a body
+// (no oracle for which paths exist); with in nil every PUT is 405.
 func NewServer(dir string, bearer []byte, in *Intake) (http.Handler, error) {
 	if len(bearer) != 32 || bytes.Equal(bearer, make([]byte, 32)) {
 		return nil, errors.New("the results server needs a 256-bit bearer")

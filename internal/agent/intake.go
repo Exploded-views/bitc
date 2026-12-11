@@ -38,7 +38,7 @@ func NewIntake(dir string, c CodeUpload, env UploadEnv) *Intake {
 func (in *Intake) Done() <-chan struct{} { return in.done }
 
 // Close refuses any further upload (the code step has started): later PUTs get 409. A PUT that is
-// still streaming when Close is called is discarded when it ends.
+// still streaming when Close is called is discarded when it ends (it is answered 409 too).
 func (in *Intake) Close() {
 	in.mu.Lock()
 	in.closed = true
@@ -46,12 +46,17 @@ func (in *Intake) Close() {
 }
 
 // put handles one PUT of the bundle and returns the status to answer: 204 stored, 400 wrong length
-// or hash (nothing kept, another PUT is allowed), 409 already received, in progress or closed.
+// or hash (nothing kept, another PUT is allowed), 409 already received or closed, 503 another PUT is
+// still streaming (the sender may retry), 507 too little free space for the bundle.
 func (in *Intake) put(r *http.Request) int {
 	in.mu.Lock()
-	if in.closed || in.received || in.busy {
+	if in.closed || in.received {
 		in.mu.Unlock()
 		return http.StatusConflict
+	}
+	if in.busy { // retryable: the stream in progress may still fail and store nothing
+		in.mu.Unlock()
+		return http.StatusServiceUnavailable
 	}
 	if r.ContentLength != in.c.Len { // a missing or -1 length is refused too
 		in.mu.Unlock()
@@ -70,8 +75,16 @@ func (in *Intake) put(r *http.Request) int {
 // link (the safe-create rules of the ssh root side), checks its hash and renames the part file
 // into place. Whatever goes wrong, the upload dir is gone when it returns.
 func (in *Intake) receive(r *http.Request) (status int) {
-	if err := os.MkdirAll(in.dir, 0o755); err != nil {
+	if err := os.MkdirAll(in.dir, 0o755); err != nil { //nolint:gosec // the job user must reach WorkRoot (ensureDir sets it 0755 later anyway)
 		return http.StatusInternalServerError
+	}
+	// the same room the ssh root side wants: the bundle, its checkout, and a spare
+	avail, _, err := in.env.statfs(in.dir)
+	if err != nil {
+		return http.StatusInternalServerError
+	}
+	if avail < 3*uint64(in.c.Len)+uploadSpare { //nolint:gosec // Len is within 1..8 GiB (validateCode)
+		return http.StatusInsufficientStorage
 	}
 	wfd, err := unix.Open(in.dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

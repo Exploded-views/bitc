@@ -43,6 +43,8 @@ type Provider struct {
 	scale func(time.Duration) time.Duration // [test] time_scale for the fixed 15s/60s intervals
 	// worktree is the repository the upload transport bundles the job's commit from.
 	worktree string
+	// eff locates the accounting dir the upload bundle is kept under.
+	eff *config.Effective
 }
 
 func New(core *config.Provider, eff *config.Effective) (*Provider, error) {
@@ -52,7 +54,7 @@ func New(core *config.Provider, eff *config.Effective) (*Provider, error) {
 	}
 	hc := &http.Client{}
 	return &Provider{core: core, set: s, api: &client{base: strings.TrimRight(s.APIBase, "/"), key: core.APIKey, http: hc, timeout: requestBound(eff.Scale)},
-		http: hc, test: eff.Test != nil && eff.Test.HTTPResults, scale: eff.Scale, worktree: eff.Worktree}, nil
+		http: hc, test: eff.Test != nil && eff.Test.HTTPResults, scale: eff.Scale, worktree: eff.Worktree, eff: eff}, nil
 }
 
 func (p *Provider) Info() provider.Info {

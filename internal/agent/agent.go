@@ -119,7 +119,9 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 		env.OwnerUID = os.Getuid()
 		intake = NewIntake(o.WorkRoot, *o.Code, env)
 	}
-	if o.Listener != nil && !o.NoServe {
+	// NoServe only stops the blocking at the end; an upload's intake still needs its server, which
+	// is how the bundle arrives.
+	if o.Listener != nil && (!o.NoServe || intake != nil) {
 		h, err := NewServer(res.Dir, bearer, intake)
 		if err != nil {
 			mark(MarkSetupFailed, "results-server", "infra", errorLine(err))
@@ -238,11 +240,13 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 		if intake != nil {
 			if err := o.awaitBundle(ctx, intake, bootAt, uid, gid); err != nil {
 				_ = os.RemoveAll(work)
+				_ = removeUploadDir(o.WorkRoot) // fail blocks serving in container mode: the deferred removal would not run
 				return fail(err)
 			}
 		}
 		if err := o.fetchUpload(s, work, uid, gid); err != nil {
 			_ = os.RemoveAll(work)
+			_ = removeUploadDir(o.WorkRoot)
 			return fail(err)
 		}
 		// the bundle is never readable while setup or the job runs

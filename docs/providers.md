@@ -111,12 +111,14 @@ creates nothing). The create request carries only the bundle's length, hash and 
 reaches the pod. Once the pod's agent has started, bitc sends the bundle in one `PUT` to the pod's
 results server with the job's bearer token; the agent checks its length and hash and checks the
 commit out as the job user. A wrong-length or wrong-hash upload is refused and may be sent again;
-a second one after a good one is ignored.
+a second one after a good one is refused (409), and bitc counts that as delivered.
 
 The agent waits up to 10 minutes after boot for the bundle (never past the job's deadline). If it
 does not arrive, or the pod refuses it, the job fails as an infrastructure setup failure: the pod
 is deleted, bitc exits 75 and nothing falls back to another provider. The bundle file is a private
-temporary file; bitc removes it as soon as it is sent and when the pod is deleted.
+temporary file under bitc's accounting directory; bitc removes it as soon as it is sent and when the
+pod is deleted. `upload` cannot be combined with an agent that the pod builds itself
+(`agent = { source = "build", commit, image, sha256 }`); a `module_dir` build is fine.
 
 ## Running them safely
 
