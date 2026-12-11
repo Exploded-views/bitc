@@ -156,8 +156,8 @@ func TestLineHelpers(t *testing.T) {
 	if got := splitLines("a \r\n\n b\t\n"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Errorf("splitLines = %q", got)
 	}
-	if got := splitLines(strings.Repeat("x\n", maxProvLines+5)); len(got) > maxProvLines+1 {
-		t.Errorf("splitLines kept %d lines", len(got))
+	if got := splitLines("first\n" + strings.Repeat("x\n", maxProvLines-1) + "last\n"); len(got) != maxProvLines || got[0] != "x" || got[len(got)-1] != "last" {
+		t.Errorf("splitLines kept %d lines, want the last %d", len(got), maxProvLines)
 	}
 	if !hasPrefix("bitc-a", []string{"x-", "bitc-"}) || hasPrefix("bitc-a", nil) {
 		t.Error("hasPrefix")
@@ -172,14 +172,21 @@ func TestLineHelpers(t *testing.T) {
 // cleanEnv drops the variables that could make ssh prompt or use an agent.
 func TestCleanEnvDropsPromptAndAgentVariables(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent")
+	t.Setenv("SSH_ASKPASS", "/bin/false")
 	t.Setenv("DISPLAY", ":0")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	t.Setenv("BITC_KEEP_ME", "1")
-	env := strings.Join(cleanEnv(), "\n") + "\n"
-	if strings.Contains(env, "SSH_AUTH_SOCK=") || strings.Contains(env, "DISPLAY=") {
-		t.Error("cleanEnv kept an agent or prompt variable")
+	// Each name is matched from the start of its line, so WAYLAND_DISPLAY is not DISPLAY.
+	env := "\n" + strings.Join(cleanEnv(), "\n") + "\n"
+	for _, gone := range []string{"SSH_AUTH_SOCK", "SSH_ASKPASS", "DISPLAY"} {
+		if strings.Contains(env, "\n"+gone+"=") {
+			t.Errorf("cleanEnv kept %s", gone)
+		}
 	}
-	if !strings.Contains(env, "BITC_KEEP_ME=1\n") {
-		t.Error("cleanEnv dropped an ordinary variable")
+	for _, kept := range []string{"BITC_KEEP_ME=1", "WAYLAND_DISPLAY=wayland-0"} {
+		if !strings.Contains(env, "\n"+kept+"\n") {
+			t.Errorf("cleanEnv dropped %s", kept)
+		}
 	}
 }
 
