@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -459,8 +458,7 @@ func fetchCode(s Spec, work, keyDir, deployKey string, mount func(dir string) (f
 		if afterKeyWritten != nil {
 			afterKeyWritten()
 		}
-		cmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes -o BatchMode=yes", key, kh)
-		fetch = append([]string{"-c", "core.sshCommand=" + cmd}, fetch...)
+		fetch = append([]string{"-c", "core.sshCommand=" + fetchSSHCommand(key, kh)}, fetch...)
 		defer shred(key, keyDir, unmount)
 	}
 	if err := run("code", fetch...); err != nil {
@@ -471,6 +469,13 @@ func fetchCode(s Spec, work, keyDir, deployKey string, mount func(dir string) (f
 		return &stepError{Name: "ref-mismatch", Err: fmt.Errorf("the ref's tip is %s, want %s", strings.TrimSpace(string(out)), s.Sha)}
 	}
 	return run("code", "checkout", "-q", "--detach", s.Sha)
+}
+
+// fetchSSHCommand is the core.sshCommand of the code fetch: ssh config files are ignored (-F
+// /dev/null), the job's deploy key is the only identity, and the host key must match the job's
+// pinned known_hosts file: the system-wide known_hosts is switched off (GlobalKnownHostsFile=/dev/null).
+func fetchSSHCommand(key, knownHosts string) string {
+	return fmt.Sprintf("ssh -F /dev/null -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes", key, knownHosts)
 }
 
 // shred overwrites the key, removes it, unmounts the key tmpfs (when there is one), then removes
@@ -487,40 +492,7 @@ func shred(key, dir string, unmount func() error) {
 		_ = unmount()
 	}
 	_ = os.RemoveAll(dir)
-	removeSSH(agentHome())
-}
-
-// agentHome is the passwd home of the agent's uid (ssh uses it, not $HOME, and stage 2 has no
-// $HOME), /root for uid 0, else $HOME.
-func agentHome() string {
-	if h, ok := homeFromPasswd("/etc/passwd", os.Getuid()); ok {
-		return h
-	}
-	if os.Getuid() == 0 {
-		return "/root"
-	}
-	return os.Getenv("HOME")
-}
-
-// homeFromPasswd is the home of uid in a passwd-format file.
-func homeFromPasswd(path string, uid int) (string, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Split(l, ":")
-		if len(f) >= 6 && f[2] == strconv.Itoa(uid) && f[5] != "" {
-			return f[5], true
-		}
-	}
-	return "", false
-}
-
-func removeSSH(home string) {
-	if home != "" && home != "/" {
-		_ = os.RemoveAll(filepath.Join(home, ".ssh"))
-	}
+	removeSSH() // only inside a worker sandbox (sandbox.go); the key and its dir are gone either way
 }
 
 func tail(s string, n int) string {
