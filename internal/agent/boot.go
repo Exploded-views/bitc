@@ -149,7 +149,6 @@ func runStage2(stdout io.Writer, p BootPayload, ln net.Listener) int {
 	if spec.Unprivileged && spec.TestRoot != "" {
 		o.System = PlainSystem{}
 		o.ResultsRoot, o.ToolsRoot, o.WorkRoot = spec.TestRoot+"/run", spec.TestRoot+"/tools", spec.TestRoot+"/work"
-	} else {
 	}
 	// A real worker: root in the pod (container boot, --boot-stdin on Sprites, sprites exec), whose
 	// ssh reads /root/.ssh. A test spec is not a worker and gets no marker (stage2Sandbox).

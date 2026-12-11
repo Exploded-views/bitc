@@ -38,6 +38,10 @@ func slotPath(i int, rest ...string) string {
 	return filepath.Join(append([]string{slotBase, "slots", strconv.Itoa(i)}, rest...)...)
 }
 
+// slotHome is the home directory of the slot's job user. The job user's home (EnsureJobUser) and
+// the worker marker's home (slotSandbox) both come from here, so they cannot drift apart.
+func slotHome(i int) string { return slotPath(i, "home") }
+
 func cgroupSlot(i int) string { return filepath.Join(cgRoot, "bitc", "slot-"+strconv.Itoa(i)) }
 
 func (r RealSlotSys) logf(f string, a ...any) {
@@ -233,7 +237,7 @@ func localMounts() (mps []string) {
 // dirs, and returns how many it removed.
 func (RealSlotSys) RemoveStray(slot, uid int) (int, error) {
 	n := 0
-	skip := filepath.Join(stateDir, "slots")
+	skip := filepath.Join(slotBase, "slots")
 	for _, mp := range localMounts() {
 		if strings.HasPrefix(mp, "/proc") || strings.HasPrefix(mp, "/sys") {
 			continue
