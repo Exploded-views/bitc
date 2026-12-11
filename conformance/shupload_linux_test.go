@@ -114,6 +114,15 @@ func TestSH34_ConfigKindsUploadIsSSHOnlyAndMaxBundleBounds(t *testing.T) {
 			t.Errorf("%q must be valid: %+v", extra, r)
 		}
 	}
+	// runpod gained upload in 0.1.8: its transport.kind = "upload" is valid (any other non-ssh type is still refused below).
+	{
+		h := harness.New(t)
+		h.HostConfig("[pools.lint]\n[providers.runpod]\napi_key = \"k\"\ndaily_usd = 1\nimage = \"x\"\nsizes = {}\napi_base = \"http://127.0.0.1:9\"\nproxy_domain = \"127.0.0.1:9\"\n" +
+			"transport = { kind = \"upload\" }\n")
+		if r := h.Run("config", "check"); r.Code != 0 || strings.Contains(r.Stderr, "valid on ssh only") {
+			t.Errorf("runpod upload must be valid: %+v", r)
+		}
+	}
 	cases := []struct {
 		name string
 		o    shOpts

@@ -113,7 +113,7 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	k, _ := hex.DecodeString(s.MacKey)
 	res.Bind(k, s.Job, s.Nonce)
 	if o.Listener != nil && !o.NoServe {
-		h, err := NewServer(res.Dir, bearer)
+		h, err := NewServer(res.Dir, bearer, nil)
 		if err != nil {
 			mark(MarkSetupFailed, "results-server", "infra", errorLine(err))
 			select {}

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ func serve(t *testing.T) (*httptest.Server, string) {
 	_ = os.WriteFile(filepath.Join(dir, "out.log"), []byte("0123456789"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "err.log.part"), []byte("partial"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("no"), 0o600)
-	h, err := NewServer(dir, bearer)
+	h, err := NewServer(dir, bearer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestServer(t *testing.T) {
 func TestServerServesGrowingLogsThenTheCommittedFile(t *testing.T) {
 	root := t.TempDir()
 	r, _ := NewResults(root, "j1")
-	h, err := NewServer(r.Dir, bearer)
+	h, err := NewServer(r.Dir, bearer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +123,172 @@ func TestServerServesGrowingLogsThenTheCommittedFile(t *testing.T) {
 	}
 }
 
+// intakeFixture serves an Intake for a bundle of the given bytes; the seams keep the test from
+// chowning to root.
+func intakeFixture(t *testing.T, bundle []byte, withIntake bool) (*httptest.Server, string, *Intake) {
+	t.Helper()
+	dir := t.TempDir()
+	var in *Intake
+	if withIntake {
+		sum := sha256.Sum256(bundle)
+		in = NewIntake(dir, CodeUpload{Kind: "upload", Len: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:]), Ref: "refs/bitc/upload/j1"},
+			UploadEnv{OwnerUID: os.Getuid(), Fchown: func(int, int, int) error { return nil }})
+	}
+	h, err := NewServer(dir, bearer, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return s, dir, in
+}
+
+func put(t *testing.T, url string, auth string, body []byte) int {
+	t.Helper()
+	req, err := http.NewRequest("PUT", url+"/v1/code.bundle", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// uploadKept lists what is left in dir/.bitc-upload (nothing when the directory is absent).
+func uploadKept(t *testing.T, dir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(filepath.Join(dir, ".bitc-upload"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func goodBearer() string { return "Bearer " + hex.EncodeToString(bearer) }
+
+func TestServerIntakeAcceptsTheExactBundle(t *testing.T) {
+	bundle := []byte("a git bundle, more or less")
+	s, dir, in := intakeFixture(t, bundle, true)
+	if c := put(t, s.URL, goodBearer(), bundle); c != 204 {
+		t.Fatalf("PUT: %d, want 204", c)
+	}
+	p := filepath.Join(dir, ".bitc-upload", "code.bundle")
+	got, err := os.ReadFile(p)
+	if err != nil || !bytes.Equal(got, bundle) {
+		t.Fatalf("stored %q, %v", got, err)
+	}
+	if st, _ := os.Stat(p); st == nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", st)
+	}
+	select {
+	case <-in.Done():
+	default:
+		t.Error("Done is not closed after a verified bundle")
+	}
+}
+
+func TestServerIntakeNeedsTheBearer(t *testing.T) {
+	bundle := []byte("bundle bytes")
+	s, dir, in := intakeFixture(t, bundle, true)
+	for _, auth := range []string{"", "Bearer " + hex.EncodeToString(bytes.Repeat([]byte{8}, 32)), "Bearer nope"} {
+		if c := put(t, s.URL, auth, bundle); c != 404 {
+			t.Errorf("auth %q: %d, want 404", auth, c)
+		}
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+	select {
+	case <-in.Done():
+		t.Error("Done closed without an upload")
+	default:
+	}
+}
+
+func TestServerIntakeRefusesAWrongLength(t *testing.T) {
+	s, dir, _ := intakeFixture(t, []byte("0123456789"), true)
+	for _, body := range [][]byte{[]byte("012345678"), []byte("0123456789x"), nil} {
+		if c := put(t, s.URL, goodBearer(), body); c != 400 {
+			t.Errorf("%d bytes: %d, want 400", len(body), c)
+		}
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+}
+
+func TestServerIntakeRefusesAWrongHashThenAllowsARetry(t *testing.T) {
+	bundle := []byte("0123456789")
+	s, dir, in := intakeFixture(t, bundle, true)
+	if c := put(t, s.URL, goodBearer(), []byte("9876543210")); c != 400 {
+		t.Fatalf("same length, other bytes: %d, want 400", c)
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Fatalf("kept %v", k)
+	}
+	select {
+	case <-in.Done():
+		t.Fatal("Done closed by a bad bundle")
+	default:
+	}
+	if c := put(t, s.URL, goodBearer(), bundle); c != 204 {
+		t.Fatalf("retry: %d, want 204", c)
+	}
+}
+
+func TestServerIntakeTakesOnlyOneBundle(t *testing.T) {
+	bundle := []byte("0123456789")
+	s, dir, _ := intakeFixture(t, bundle, true)
+	if c := put(t, s.URL, goodBearer(), bundle); c != 204 {
+		t.Fatal(c)
+	}
+	if c := put(t, s.URL, goodBearer(), bundle); c != 409 {
+		t.Errorf("second PUT: %d, want 409", c)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, ".bitc-upload", "code.bundle"))
+	if !bytes.Equal(got, bundle) {
+		t.Errorf("file changed: %q", got)
+	}
+}
+
+func TestServerIntakeRefusesAfterClose(t *testing.T) {
+	bundle := []byte("0123456789")
+	s, dir, in := intakeFixture(t, bundle, true)
+	in.Close()
+	if c := put(t, s.URL, goodBearer(), bundle); c != 409 {
+		t.Errorf("PUT after Close: %d, want 409", c)
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+}
+
+// Without an intake the server keeps today's behaviour: no write route, a PUT is 405.
+func TestServerIntakeAbsentLeavesPutAt405(t *testing.T) {
+	bundle := []byte("0123456789")
+	s, dir, _ := intakeFixture(t, bundle, false)
+	if c := put(t, s.URL, goodBearer(), bundle); c != 405 {
+		t.Errorf("PUT without an intake: %d, want 405", c)
+	}
+	if k := uploadKept(t, dir); len(k) != 0 {
+		t.Errorf("kept %v", k)
+	}
+}
+
 func TestServerNeedsA256BitBearer(t *testing.T) {
 	for _, b := range [][]byte{nil, make([]byte, 32), bytes.Repeat([]byte{1}, 16)} {
-		if _, err := NewServer(t.TempDir(), b); err == nil {
+		if _, err := NewServer(t.TempDir(), b, nil); err == nil {
 			t.Errorf("%x accepted", b)
 		}
 	}

@@ -24,7 +24,10 @@ var liveLogs = map[string]bool{"out.log": true, "err.log": true}
 
 // NewServer serves GET|HEAD /v1/<name> with Range, only with Authorization: Bearer <hex B>;
 // anything else is 404 without a body, other methods 405 (spec 8.4).
-func NewServer(dir string, bearer []byte) (http.Handler, error) {
+//
+// in, when set, is the one-shot code intake behind PUT /v1/code.bundle.
+func NewServer(dir string, bearer []byte, in *Intake) (http.Handler, error) {
+	_ = in // RED: no PUT route yet
 	if len(bearer) != 32 || bytes.Equal(bearer, make([]byte, 32)) {
 		return nil, errors.New("the results server needs a 256-bit bearer")
 	}
