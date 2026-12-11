@@ -12,8 +12,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - RunPod cost centre. `cost_center = "<id>"` in `[providers.runpod]` (host file only) attributes
   every pod bitc creates to that RunPod cost centre: right after the create, bitc attaches the pod
   and reads the centre back. A pod that cannot be attributed is deleted and the call ends 75
-  (STARVED) with no retry and no fallback, and it counts as one breaker failure; the error says
-  whether the pod was confirmed gone. If the delete fails, or bitc is killed between the create and
+  (STARVED) with no retry and no fallback. A refused attach (401, 403, 404 or 409) pauses the
+  provider like other unavailable errors; any other attach failure does not count toward the
+  breaker, which counts failures after the job began. The error says whether the pod was
+  confirmed gone. If the delete fails, or bitc is killed between the create and
   the attach, the pod stays unattributed until core's teardown, the agent's self-delete or
   `bitc sweep` removes it. With no `cost_center` nothing changes.
 

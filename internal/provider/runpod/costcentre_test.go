@@ -22,11 +22,26 @@ const ccPod = "pod1"
 // ccProvider is a provider on the fake with cost_center set (none when cc is "").
 func ccProvider(t *testing.T, f *runpodfake.Fake, cc string) *Provider {
 	t.Helper()
+	forgetPod(t, ccPod)
 	extra := map[string]any{}
 	if cc != "" {
 		extra["cost_center"] = cc
 	}
 	return dcProvider(t, f, twoTypes(), extra)
+}
+
+// forgetPod removes a pod id from the package-global jobs map, now and when the test ends. Every
+// fake numbers its pods from pod1 and jobs is never cleared, so an earlier test that launched
+// successfully leaves "pod1" registered; without this a failed attribution would look registered.
+func forgetPod(t *testing.T, id string) {
+	t.Helper()
+	del := func() {
+		jobsMu.Lock()
+		delete(jobs, id)
+		jobsMu.Unlock()
+	}
+	del()
+	t.Cleanup(del)
 }
 
 // puts is the cost-centre PUTs among calls.
@@ -67,14 +82,24 @@ func wantAttached(t *testing.T, name string, p *Provider, h provider.Handle, err
 		t.Errorf("%s: ErrAttached.ID %q, want %q", name, att.ID, ccPod)
 	}
 	got := fmt.Sprintf("%T", att.Err)
-	switch att.Err.(type) {
-	case *provider.ErrUnavailable:
+	var un *provider.ErrUnavailable
+	var tr *provider.ErrTransient
+	var pa interface{ PausesAfterAttach() bool }
+	pauses := errors.As(att.Err, &pa) && pa.PausesAfterAttach()
+	switch {
+	case errors.As(att.Err, &un):
 		got = "unavailable"
-	case *provider.ErrTransient:
+		if un.Local {
+			t.Errorf("%s: the unavailable error is Local, core would not pause on it", name)
+		}
+	case errors.As(att.Err, &tr):
 		got = "transient"
 	}
 	if got != kind {
 		t.Errorf("%s: inner error %s (%v), want %s", name, got, att.Err, kind)
+	}
+	if pauses != (kind == "unavailable") {
+		t.Errorf("%s: PausesAfterAttach %v, want %v", name, pauses, kind == "unavailable")
 	}
 	if h.ID != "" {
 		t.Errorf("%s: a handle %q came with the error", name, h.ID)
@@ -204,8 +229,19 @@ func TestCostCentreRefusedAttachDeletesThePod(t *testing.T) {
 	noLivePods(t, "attach-403", f)
 }
 
+// A 404 (unknown centre) and a 409 (the pod is already in another centre) are fixed setup
+// reasons like a 401 or 403: unavailable, and they pause the provider.
+func TestCostCentreAttach404And409AreRefused(t *testing.T) {
+	for _, c := range []struct{ behave, code string }{{"attach-404", "404"}, {"attach-409", "409"}} {
+		f, p, h, err := ccFailure(t, c.behave)
+		wantAttached(t, c.behave, p, h, err, "unavailable", c.code, "pod deleted")
+		noLivePods(t, c.behave, f)
+	}
+}
+
+// Anything but a refusal stays transient and does not pause.
 func TestCostCentreOtherAttachFailuresAreTransient(t *testing.T) {
-	for _, b := range []string{"attach-409", "attach-500"} {
+	for _, b := range []string{"attach-500"} {
 		f, p, h, err := ccFailure(t, b)
 		wantAttached(t, b, p, h, err, "transient", "pod deleted")
 		noLivePods(t, b, f)

@@ -237,15 +237,15 @@ func (p *Provider) Launch(ctx context.Context, j *provider.JobSpec) (provider.Ha
 // carries the API key, the env or a request body, and only the first line of the API's message.
 func (p *Provider) attribute(ctx context.Context, podID string) error {
 	cc := p.set.CostCenter
-	fail := func(unavailable bool, why string) error {
+	fail := func(refused bool, why string) error {
 		gone := "pod deleted"
 		if !p.deleteGone(ctx, podID) {
 			gone = "pod not confirmed gone"
 		}
 		why = "cost centre: " + why + "; " + gone
 		var inner error = &provider.ErrTransient{Why: why}
-		if unavailable {
-			inner = &provider.ErrUnavailable{Why: why}
+		if refused {
+			inner = &CostCentreRefused{Why: why}
 		}
 		return &provider.ErrAttached{ID: podID, Err: inner}
 	}
@@ -258,8 +258,9 @@ func (p *Provider) attribute(ctx context.Context, podID string) error {
 		if m := apiMessage(resp); m != "" {
 			why += ": " + m
 		}
-		// A 401 or 403 on the PUT means the key lacks the billing scope: unavailable.
-		return fail(code == 401 || code == 403, why)
+		// A fixed setup reason pauses the provider: 401 or 403 (the key lacks the billing scope),
+		// 404 (no such cost centre), 409 (the pod is already in another centre).
+		return fail(code == 401 || code == 403 || code == 404 || code == 409, why)
 	}
 	code, resp, err = p.api.do(ctx, "GET", "/v2/pods/"+url.PathEscape(podID), nil)
 	if err != nil {
@@ -280,6 +281,21 @@ func (p *Provider) attribute(ctx context.Context, podID string) error {
 	}
 	return nil
 }
+
+// CostCentreRefused is a cost-centre attach the API refused for a fixed setup reason: 401 or 403
+// (the key lacks the billing scope), 404 (no such cost centre) or 409 (the pod is already in
+// another centre). It wraps a provider-side *provider.ErrUnavailable (errors.As finds it, never
+// Local) and PausesAfterAttach is true, so although the pod was created and the call ends 75, core
+// writes one pause record and the next job does not create a pod that would be refused the same way.
+type CostCentreRefused struct{ Why string }
+
+func (e *CostCentreRefused) Error() string { return e.Why }
+
+// Unwrap gives the provider-side unavailable error pauseWorthy looks for.
+func (e *CostCentreRefused) Unwrap() error { return &provider.ErrUnavailable{Why: e.Why} }
+
+// PausesAfterAttach: a refused attach still pauses the provider after the pod was created.
+func (e *CostCentreRefused) PausesAfterAttach() bool { return true }
 
 // deleteGone deletes a pod and reports whether it is gone (2xx or 404). It runs on a context
 // that outlives a cancelled ctx (Teardown bounds it to 10 s), so a cancelled launch still cleans up.

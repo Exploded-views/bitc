@@ -1540,10 +1540,13 @@ volume (caches: 16.1).
   on a context that survives a cancelled call; 2xx or 404 is gone) and Launch returns
   `ErrAttached{ID: <pod id>}` and no handle, because the create already carried the job's input
   (8.1). Core tears the pod down again by id, the call ends 75 (STARVED), there is no create retry
-  and no fallback to another provider or to local, the ledger books the pod as created, and the
-  breaker records one failure. The inner error is unavailable for a 401 or 403 on the PUT (the
-  key lacks the billing scope) and transient for everything else, including a 401 or 403 on the
-  read-back (the PUT just succeeded with the same key). The text ends `pod deleted`, or `pod not
+  and no fallback to another provider or to local, and the ledger books the pod as created. The
+  breaker counts failures after BEGIN, so an attach failure adds none. A refused attach (a 401,
+  403, 404 or 409 on the PUT: the key lacks the billing scope, no such centre, or the pod is
+  already in another centre) pauses the provider like other unavailable errors: the inner error is
+  unavailable and core writes one pause record. Every other failure is transient and neither
+  counts toward the breaker nor pauses the provider, including a 401 or 403 on the read-back (the
+  PUT just succeeded with the same key). The text ends `pod deleted`, or `pod not
   confirmed gone` when the delete failed, and carries the API message's first line only, never
   the env, the body or the key. Known gap: if the delete fails, or bitc is killed between the
   create and the attach, the pod stays unattributed, billing in the default centre, until core's

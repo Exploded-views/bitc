@@ -16,7 +16,8 @@ const ccTestID = "testcentre0000000000000001"
 // A pod that cannot be put in the configured cost centre was created with the job's input already
 // in its env, so the failure is an attached one (spec 8.1, 8.2, 15.8): the pod is deleted, the call
 // ends 75 STARVED naming the cost centre, there is no create retry and no fallback to local, the
-// ledger books the pod as created, and the breaker records one failure.
+// ledger books the pod as created. The breaker counts failures after BEGIN, so none is recorded; a
+// refused attach (403) pauses the provider with one pause record, a 500 writes nothing.
 func TestCC1_FailedCostCentreAttachIs75NoRetryNoFallback(t *testing.T) {
 	for _, behave := range []string{"attach-500", "attach-403"} {
 		h := harness.New(t)
@@ -45,14 +46,18 @@ func TestCC1_FailedCostCentreAttachIs75NoRetryNoFallback(t *testing.T) {
 			t.Errorf("%s: pods still live: %v", behave, live)
 		}
 		acct := filepath.Join(h.Root, "account", "remote", "runpod")
-		failures := 0
-		for _, l := range lines(t, filepath.Join(acct, "failures.jsonl")) {
-			if strings.Contains(l, `"kind":"failure"`) {
-				failures++
-			}
+		// The breaker counts failures after BEGIN, and this one came before it: none. A refused
+		// attach (403) pauses the provider with one pause record; a 500 writes nothing.
+		fl := slurp(filepath.Join(acct, "failures.jsonl"))
+		wantPauses := 0
+		if behave == "attach-403" {
+			wantPauses = 1
 		}
-		if failures != 1 {
-			t.Errorf("%s: %d breaker failures, want 1", behave, failures)
+		if n := strings.Count(fl, `"kind":"failure"`); n != 0 {
+			t.Errorf("%s: %d breaker failures, want 0", behave, n)
+		}
+		if n := strings.Count(fl, `"kind":"pause"`); n != wantPauses {
+			t.Errorf("%s: %d pause records, want %d: %q", behave, n, wantPauses, fl)
 		}
 		var ends []map[string]any
 		for _, l := range lines(t, filepath.Join(acct, "ledger.jsonl")) {

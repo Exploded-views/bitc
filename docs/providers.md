@@ -97,9 +97,11 @@ cost_center = "<id>"
 The id is 1 to 64 of `a-z` and `0-9`. RunPod's create call cannot name a cost centre, so right
 after a create bitc attributes the pod in a second call and reads it back. If that fails for any
 reason, the pod is deleted and the call ends 75 (STARVED): the create already carried the job's
-input, so there is no retry and no fallback to another provider or to local, and the failure
-counts against the provider's breaker. An API key without the billing write scope is refused with
-a 401 or 403; any other failure is transient. The error ends `pod deleted`, or `pod not confirmed
+input, so there is no retry and no fallback to another provider or to local. A refused attach
+(401, 403, 404 or 409: the key lacks the billing write scope, there is no such cost centre, or the
+pod is already in another one) pauses the provider like other unavailable errors. Any other
+failure ends that call 75 and does not count toward the breaker, which counts failures after the
+job began. The error ends `pod deleted`, or `pod not confirmed
 gone` when the delete itself failed (bitc's teardown then tries the pod again by id).
 
 One gap remains: if the delete fails, or bitc is killed between the create and the attribution,
