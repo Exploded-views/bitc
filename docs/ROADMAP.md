@@ -16,9 +16,7 @@ row leaves this page. Scheduled work is in the README's
 
 | Item | Issue | State |
 | --- | --- | --- |
-| Sprites: admit Sprites jobs now that the network policy ends in a catch-all deny (0.1.6) | [#6](https://github.com/Exploded-views/bitc/issues/6) | Sprites stays refused until then |
-| RunPod: an ordered data-centre walk with a per-pool US-only option | [#7](https://github.com/Exploded-views/bitc/issues/7) | Not scheduled |
-| RunPod: fallback CPU types per size | [#8](https://github.com/Exploded-views/bitc/issues/8) | Not scheduled |
+| Sprites: admit Sprites jobs now that the network policy ends in a catch-all deny (0.1.6) | [#6](https://github.com/Exploded-views/bitc/issues/6) | Not scheduled; Sprites jobs stay refused |
 
 ## Remote-runner features (from [#28](https://github.com/Exploded-views/bitc/issues/28))
 
