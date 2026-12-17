@@ -1554,6 +1554,27 @@ volume (caches: 16.1).
   else the provider's) must start with `US-`, the prefix RunPod gives its US data centres; any
   other ID is 78 naming the pool and the ID, and `us_only` with no data centre in effect is 78.
   A repo file that sets either pool key is refused like the other `remote_limits` keys.
+- **Cost centre:** `cost_center = "<id>"` (host file only) is a RunPod cost-centre id matching
+  `^[a-z0-9]{1,64}$`; anything else is 78. The create body has no cost-centre field, so with it set
+  every created pod is attributed in a second call before Launch returns a handle: `PUT
+  /v2/cost-centers/<id>/POD/<pod id>` (any 2xx), then `GET /v2/pods/<pod id>`, whose `costCenter.id`
+  must equal the setting. Attribution fails closed. On any failure (a non-2xx answer, a network
+  error, a read-back that is missing or names another centre) the pod is deleted first (`DELETE`,
+  on a context that survives a cancelled call; 2xx or 404 is gone) and Launch returns
+  `ErrAttached{ID: <pod id>}` and no handle, because the create already carried the job's input
+  (8.1). Core tears the pod down again by id, the call ends 75 (STARVED), there is no create retry
+  and no fallback to another provider or to local, and the ledger books the pod as created. The
+  breaker counts failures after BEGIN, so an attach failure adds none. A refused attach (a 401,
+  403, 404 or 409 on the PUT: the key lacks the billing scope, no such centre, or the pod is
+  already in another centre) pauses the provider like other unavailable errors: the inner error is
+  unavailable and core writes one pause record. Every other failure is transient and neither
+  counts toward the breaker nor pauses the provider, including a 401 or 403 on the read-back (the
+  PUT just succeeded with the same key). The text ends `pod deleted`, or `pod not
+  confirmed gone` when the delete failed, and carries the API message's first line only, never
+  the env, the body or the key. Known gap: if the delete fails, or bitc is killed between the
+  create and the attach, the pod stays unattributed, billing in the default centre, until core's
+  teardown, the agent's self-delete or `bitc sweep` removes it. With no `cost_center` there is no
+  extra call.
 - **Create body:** `image`, `cpu {id, vcpuCount}`, `cloud`, `dataCenterIds`, `disk`, `ports
   ["<port>/http"]`, `entrypoint ["/bin/sh","-c"]`, `cmd [stub]` (no other top-level key: the API refuses unknown ones with a 422), env `BITC_SPEC` (base64),
   `BITC_AGENT_SHA256`, `BITC_API_BASE` (the provider's configured API base, for self-delete), `BITC_DEADLINE`, `BITC_OWNER`, `BITC_PROVIDER_TYPE`, and the repo's deploy

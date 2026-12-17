@@ -69,10 +69,15 @@ func uploadProvider(t *testing.T, f *runpodfake.Fake, kind, worktree string) *Pr
 
 // uploadProviderAt is uploadProvider with the bundle bound, and it also returns the accounting
 // directory the bundle is kept under (a private one per test).
-func uploadProviderAt(t *testing.T, f *runpodfake.Fake, kind, worktree string, max config.Size) (*Provider, string) {
+func uploadProviderAt(t *testing.T, f *runpodfake.Fake, kind, worktree string, max config.Size, extra ...map[string]any) (*Provider, string) {
 	t.Helper()
 	raw := rawWith(map[string]any{"cpu_type": "cpu3c", "vcpu": int64(8), "usd_per_hour": 0.24})
 	raw["api_base"], raw["proxy_domain"] = f.URL(), f.ProxyAddr()
+	for _, e := range extra {
+		for k, v := range e {
+			raw[k] = v
+		}
+	}
 	acct := filepath.Join(t.TempDir(), "account") // created 0700 by the provider
 	p, err := New(&config.Provider{Raw: raw, APIKey: "k", Transport: config.Transport{Kind: kind, MaxBundle: max}},
 		&config.Effective{Worktree: worktree, Test: &config.Test{AccountingDir: acct}})
@@ -222,6 +227,37 @@ func TestUploadFailedLaunchRemovesTheBundleDir(t *testing.T) {
 	}
 	if got := uploadDirNames(t, acct); len(got) != 0 {
 		t.Errorf("a bundle dir is left after a failed Launch: %v", got)
+	}
+}
+
+// With cost_center set, a pod that was created but could not be attributed fails Launch before
+// the job and its upload are registered: the bundle dir is removed, nothing waits to be sent to
+// the pod, and the pod is not registered for Watch.
+func TestUploadFailedAttributionRemovesTheBundle(t *testing.T) {
+	forgetPod(t, ccPod)
+	wt, sha := uploadRepo(t, true)
+	f := newFake(t)
+	f.Behave("attach-500")
+	p, acct := uploadProviderAt(t, f, config.TransportUpload, wt, 1<<30, map[string]any{"cost_center": ccID})
+	j := jobFor("cpu8")
+	j.Job, j.Sha = "j1", sha
+	_, err := p.Launch(context.Background(), j)
+	var att *provider.ErrAttached
+	if !errors.As(err, &att) || att.ID != ccPod {
+		t.Fatalf("Launch: %T %v, want *provider.ErrAttached for %s", err, err, ccPod)
+	}
+	if got := uploadDirNames(t, acct); len(got) != 0 {
+		t.Errorf("a bundle dir is left after a failed attribution: %v", got)
+	}
+	if u := takeUpload(ccPod); u != nil {
+		u.close()
+		t.Error("the bundle is registered for a pod whose attribution failed")
+	}
+	jobsMu.Lock()
+	_, registered := jobs[ccPod]
+	jobsMu.Unlock()
+	if registered {
+		t.Error("a pod whose attribution failed is registered for Watch")
 	}
 }
 
