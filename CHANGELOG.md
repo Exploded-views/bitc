@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the deploy key is the only identity offered. The system known-hosts file is no longer
   consulted, so a host that relied on it for a git server outside the built-in list can no
   longer fetch.
+- A `sh -c` (or `env -S`) string whose here-document is left open at the end now parses, as in
+  bash, so every command in it is checked against the classify rules. Before, such a string was
+  unparsable: only its leading command was checked, with a debug note. The shell parser
+  `mvdan.cc/sh/v3` is updated to 3.15.0.
 
 ### Fixed
 
