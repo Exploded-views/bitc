@@ -3,6 +3,7 @@ package runpod
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 
 	"github.com/Exploded-views/bitc/internal/config"
@@ -14,6 +15,9 @@ type CPU struct {
 	VCPU       int
 	USDPerHour config.Micros
 }
+
+// costCentreID is the shape of a RunPod cost-centre id (cost_center).
+var costCentreID = regexp.MustCompile(`^[a-z0-9]{1,64}$`)
 
 // maxFallback bounds a size's fallback list (spec 8.7).
 const maxFallback = 4
@@ -123,6 +127,9 @@ type Settings struct {
 	// PodEnv is [providers.runpod] pod_env: host-set variables for the pod env at create, never
 	// the job's (the agent builds the job env from the spec alone). Values are never logged.
 	PodEnv map[string]string
+	// CostCenter is [providers.runpod] cost_center: the RunPod cost-centre id every created pod is
+	// attributed to; "" attributes nothing (no extra call).
+	CostCenter string
 }
 
 // DecodeSettings decodes the provider-specific keys strictly (spec 8.5, 8.7).
@@ -161,6 +168,13 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 			}
 		case "data_centers":
 			s.DataCenters, err = decodeDataCenters(raw[k])
+		case "cost_center":
+			v, ok := raw[k].(string)
+			if !ok || !costCentreID.MatchString(v) {
+				err = fmt.Errorf("cost_center must be a RunPod cost-centre id (1 to 64 of a-z and 0-9)")
+				break
+			}
+			s.CostCenter = v
 		case "disk":
 			var v string
 			if v, err = str(k); err == nil {
