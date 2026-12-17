@@ -275,7 +275,7 @@ for agents are in [docs/agent-guide.md](docs/agent-guide.md).
 
 ## Status and roadmap
 
-bitc is pre-1.0 ([v0.1.7 release notes](https://github.com/Exploded-views/bitc/releases/tag/v0.1.7)),
+bitc is pre-1.0 ([latest release notes](https://github.com/Exploded-views/bitc/releases/latest)),
 so interfaces may still change.
 
 - **Stable in intent:** the local gate (pools, slots, groups, priority lanes, memory admission,
@@ -300,28 +300,19 @@ the remote-runner features and the later items): [docs/ROADMAP.md](docs/ROADMAP.
 
 ## Known issues
 
-- Remote providers are experimental and off by default (`experimental_remote`): their spend
-  accounting is still being hardened. In 0.1.0 specifically: same-named concurrent jobs in one
-  pool can collide, and some interrupted-create paths can leave a resource unpriced until its
-  expiry. Local pools are not affected.
+Each release's known issues are listed under **Known issues** in [CHANGELOG.md](CHANGELOG.md),
+and their fixes under **Fixed**.
 
-  A host with unfinished remote jobs left by an earlier version and no flag gets one more line from
-  every refused command: set the flag and run `bitc sweep` to clean up what is left. If you
-  deleted a provider's table instead, `bitc doctor` and `bitc sweep` still point out its
-  unfinished jobs.
-- The v0.1.0 release predates the `experimental_remote` switch: it rejects the key as unknown
-  (exit 78) and runs configured remote providers without it, Sprites included. Configure remote
-  providers on 0.1.0 only with the cautions above in mind.
-- Sprites jobs are refused in this release (exit 78, even with `experimental_remote`): the
-  network policy bitc sets is now correct (it ends in a deny-all rule), but enabling Sprites jobs
-  is planned ([docs/ROADMAP.md](docs/ROADMAP.md)). To
-  clean up Sprites left by 0.1.0, keep the `[providers.sprites]` table, set
-  `experimental_remote = true` under `[host]` and run `bitc sweep` (the sweep timer keeps
-  working): it only lists Sprites, checks their owner tag and deletes this install's.
-- In 0.1.0 the shipped example `examples/config/repo.bitc.toml` declares `min_version = "1.0.0"`,
-  so a 0.1.0 build refuses it (exit 78); set it to `"0.1.0"`. Fixed in 0.1.1.
-- `bitc cancel` right after `bitc run --detach` can report success while the job keeps running to
-  completion. Check with `bitc status` and cancel again. Fixed in 0.1.2.
+- Remote providers are experimental and off by default (`experimental_remote`): their spend
+  accounting is still being hardened. Local pools are not affected.
+- To clean up Sprites left by 0.1.0, keep the `[providers.sprites]` table, set
+  `experimental_remote = true` under `[host]` and run `bitc sweep`: it only lists Sprites,
+  checks their owner tag and deletes this install's.
+- Every release from 0.1.0 through 0.1.7 can remove a real user's `~/.ssh`: a job on an
+  ssh-provider host whose code is cloned with a deploy key (the git-push transport) removes the
+  host's `/root/.ssh`, and running the agent's Go tests on Linux removes that user's `~/.ssh`.
+  The upload transport is not affected. Fixed on `main`; see [Unreleased] in
+  [CHANGELOG.md](CHANGELOG.md).
 
 ## Sibling projects
 
