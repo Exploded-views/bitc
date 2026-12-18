@@ -76,13 +76,31 @@ func TestUnparsableStringChecksItsLeadingCommand(t *testing.T) {
 		in   []string
 		want []string
 	}{
-		{[]string{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 << EOF"}, []string{"eslint"}},
-		{[]string{"env", "-S", "npx tsc <<EOF"}, []string{"tsc"}},
+		{[]string{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 )"}, []string{"eslint"}},
+		{[]string{"env", "-S", "npx tsc )"}, []string{"tsc"}},
 		{[]string{"bash", "-c", "if then fi ((("}, []string{"fi"}},
 	} {
 		cmds, notes := Unwrap(c.in)
 		if len(notes) != 1 || !strings.Contains(notes[0], "checked its leading command only") ||
 			len(cmds) != 1 || !reflect.DeepEqual(cmds[0].Argv, c.want) {
+			t.Errorf("%q: %+v %q", c.in, cmds, notes)
+		}
+	}
+}
+
+// A heredoc left open at the end of the string parses, as in bash (which warns), so the string
+// is checked in full with no note.
+func TestUnterminatedHeredocParses(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want []string
+	}{
+		{[]string{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 << EOF"}, []string{"eslint"}},
+		{[]string{"env", "-S", "npx tsc <<EOF"}, []string{"tsc"}},
+		{[]string{"bash", "-c", "npx eslint <<EOF\nnpx tsc"}, []string{"eslint"}}, // the body is data
+	} {
+		cmds, notes := Unwrap(c.in)
+		if len(notes) != 0 || len(cmds) != 1 || !reflect.DeepEqual(cmds[0].Argv, c.want) {
 			t.Errorf("%q: %+v %q", c.in, cmds, notes)
 		}
 	}

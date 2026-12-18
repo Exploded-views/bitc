@@ -83,18 +83,26 @@ func TestCL1_UnparsableShellStringIsNotRefused(t *testing.T) {
 	}
 }
 
-// A here-document that is never closed makes the -c string unparsable, but a shell still runs
-// its first command (spec 6.7): that command is checked.
+// An unparsable -c or env -S string (here a stray ")" or an unfinished "if") is not parsed
+// further, but its leading command is still checked (spec 6.7). A here-document left open at the
+// end of the string parses (as in bash, which warns), so those strings are checked in full and
+// refused the same way.
 func TestCL3_UnparsableStringStillChecksItsLeadingCommand(t *testing.T) {
 	root := classifytest.FixtureTree(t)
 	c := classify.Context{Cwd: root, LogicalCwd: root, Worktree: root}
 	rules := classifytest.NodeMonorepoRules()
 	for _, a := range [][]string{
+		{"bash", "-c", "npx eslint . )"},
+		{"bash", "-c", "npx eslint --fix)"},
+		{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 )"},
+		{"bash", "-c", "if npx eslint . <<EOF"},
+		{"bash", "-c", "npm run lint )"},
+		{"env", "-S", "npx eslint . )"},
+		// open here-documents: parsed in full, refused by the same rule
 		{"bash", "-c", "npx eslint << EOF"},
 		{"bash", "-c", "npx eslint --fix<< EOF"},
 		{"sh", "-c", "npx eslint <<EOF\nconsole.log(1)"},
 		{"bash", "-c", "A=1 nice -n 5 npx eslint 2>&1 <<EOF"},
-		{"bash", "-c", "if npx eslint . <<EOF"},
 		{"bash", "-c", "npm run lint << EOF"},
 		{"env", "-S", "npx eslint << EOF"},
 	} {
@@ -103,6 +111,8 @@ func TestCL3_UnparsableStringStillChecksItsLeadingCommand(t *testing.T) {
 		}
 	}
 	for _, a := range [][]string{
+		{"bash", "-c", "npx eslint src/a.ts )"},
+		{"env", "-S", "npx eslint 'src/app' )"},
 		{"bash", "-c", "npx eslint src/a.ts << EOF"},
 		{"bash", "-c", "npx eslint 'src/app' <<EOF"},
 		{"bash", "-c", "echo start (((( npx eslint ."},
@@ -114,6 +124,9 @@ func TestCL3_UnparsableStringStillChecksItsLeadingCommand(t *testing.T) {
 	h := harness.New(t)
 	nodeRepo(t, h, "", nil)
 	npx := fakeNpx(t, h)
+	if r := h.Run("run", "lint", "--", "bash", "-c", npx+" eslint . )"); r.Code != 64 || !strings.Contains(r.Stderr, "bitc: lint: refused: ") {
+		t.Fatalf("%+v", r)
+	}
 	if r := h.Run("run", "lint", "--", "bash", "-c", npx+" eslint << EOF"); r.Code != 64 || !strings.Contains(r.Stderr, "bitc: lint: refused: ") {
 		t.Fatalf("%+v", r)
 	}

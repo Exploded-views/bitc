@@ -112,7 +112,7 @@ rows = [
   # CL: classifier (bitc-only)
   { id = "CL1", task = "1.6", ported = "TestCL1_UnparsableShellStringIsNotRefused", desc = "an unparsable sh -c string whose leading simple command matches no rule is not refused (debug note only); its later commands are not checked" },
   { id = "CL2", task = "1.6", ported = "TestCL2_LinkedWorktreeNestedInACheckoutIsItsOwnRoot", desc = "the classifier compares paths with the git work-tree root: a linked worktree nested in a checkout is its own root, a symlinked work tree is compared by its physical path, a mode-0 top-level directory is still repo-wide (reference 402d260d, rows around B:2132 and B:2200)" },
-  { id = "CL3", task = "1.12", ported = "TestCL3_UnparsableStringStillChecksItsLeadingCommand", desc = "an unparsable sh -c or env -S string whose leading simple command (the words before the first unquoted operator or redirection, unwrapped like an argv) matches a refuse rule is refused, e.g. a lint call followed by a here-document that is never closed" },
+  { id = "CL3", task = "1.12", ported = "TestCL3_UnparsableStringStillChecksItsLeadingCommand", desc = "an unparsable sh -c or env -S string whose leading simple command (the words before the first unquoted operator or redirection, unwrapped like an argv) matches a refuse rule is refused, e.g. a lint call followed by a stray `)`; a here-document left open at the end of the string parses and is checked in full" },
 
   # X: templated per-slot environment
   { id = "X1", task = "1.5b", ported = "TestX1_TemplatesExpandPerSlot", desc = "env templates expand per slot, e.g. a port of base + slot" },
