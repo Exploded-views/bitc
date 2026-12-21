@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-21
+
 ### Added
 
 - The `upload` code transport now works on RunPod. With `transport = { kind = "upload" }` in
@@ -53,6 +55,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Builds and CI use Go 1.27.5, which fixes the standard-library `net/http` advisory
   GO-2026-7052 that `govulncheck` reports in Go 1.27.4. Releases 0.1.0 through 0.1.7 were built
   with an affected Go; the next release is built with 1.27.5.
+
+### Known issues
+
+- macOS builds still refuse the built-in remote providers (`ssh`, `runpod` and `sprites`, exit
+  78); only exec plugins run there (behind `[host] experimental_remote = true` since 0.1.6).
+  macOS as a client to the built-in remote providers
+  ([#4](https://github.com/Exploded-views/bitc/issues/4)) is planned for a later release.
+- On macOS, bitc never removes the private plugin copies under `<state>/plugins/<type>/bin/`, so
+  a copy of each plugin version bitc has run stays there until you delete it. A bitc that is
+  already running when its binary is replaced in place starts the new binary as its plugin shim;
+  restart long-running bitc processes after an upgrade.
+- Sprites jobs stay refused (exit 78) in this release; enabling them is tracked in
+  [#6](https://github.com/Exploded-views/bitc/issues/6).
 
 ## [0.1.7] - 2026-12-02
 
