@@ -311,8 +311,8 @@ and their fixes under **Fixed**.
 - Every release from 0.1.0 through 0.1.7 can remove a real user's `~/.ssh`: a job on an
   ssh-provider host whose code is cloned with a deploy key (the git-push transport) removes the
   host's `/root/.ssh`, and running the agent's Go tests on Linux removes that user's `~/.ssh`.
-  The upload transport is not affected. Fixed on `main`; see [Unreleased] in
-  [CHANGELOG.md](CHANGELOG.md).
+  The upload transport is not affected. Fixed in 0.1.8; see
+  [CHANGELOG.md](CHANGELOG.md#018---2026-12-21).
 
 ## Sibling projects
 
