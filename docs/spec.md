@@ -966,7 +966,10 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
    downloaded to root-only local disk, sha256-verified on that copy (any setup failure prints
    `__BITC_SETUP_FAILED__ <M> <name> <class> <first error line>`, class below), extracted in-process to `/opt/bitc/tools/<name>/` (a single top dir
    stripped; `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, `.tar.xz`/`.txz`, `.tar.zst`/`.tzst` only; modes masked to `0755`, never chowned; device, fifo and hard-link entries refused as `repo`), run only from there, `<dir>/bin` (else `<dir>`) prepended to the job PATH; code fetch
-   with the pinned known hosts; then shred the deploy key, remove `~/.ssh`, unset
+   with the pinned known hosts; then shred the deploy key, remove `~/.ssh` (only in the worker's
+   own sandbox, judged on the resolved path: a pod's `/root`, or an ssh slot's home. The agent
+   command, `bitc __agent`, takes the machine it runs on for a pod: started by hand as root with
+   the spec of a job that fetches over ssh, it removes `/root/.ssh` there), unset
    `GIT_SSH_COMMAND` **before any repo code or step runs**; root steps and services (in order,
    each with a readiness argv and timeout) only with `root_steps`.
 5. **Job user** (unprivileged, remote env): `run_as = "job"` steps, then the command
