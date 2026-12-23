@@ -40,6 +40,7 @@ func hostMain(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	p.bounds = rigBounds(nil)
 	if err := p.Start(context.Background(), provider.Runtime{Red: redact.New(), Stderr: os.Stderr}); err != nil {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
