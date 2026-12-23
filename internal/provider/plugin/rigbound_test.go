@@ -1,9 +1,14 @@
 package plugin
 
 import (
+	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Exploded-views/bitc/internal/config"
+	"github.com/Exploded-views/bitc/internal/remote"
 )
 
 // slowHello makes the stub answer hello later than the production bound, as a stub does whose
@@ -15,6 +20,16 @@ const slowHello = "slow:hello=5500"
 func TestRigStartOutlastsASlowHello(t *testing.T) {
 	t.Setenv("STUB_HELLO_FAULT", slowHello)
 	newRig(t).start()
+}
+
+// Config check builds its own adapter through the registered factory, not the rig's.
+func TestConfigCheckOutlastsASlowHello(t *testing.T) {
+	t.Setenv("STUB_HELLO_FAULT", slowHello)
+	r := newRig(t)
+	r.eff.Providers = map[string]*config.Provider{"stub": r.core}
+	if err := remote.CheckPlugins(context.Background(), r.eff, io.Discard); err != nil {
+		t.Fatalf("a working plugin that starts slowly: %v", err)
+	}
 }
 
 // The rig widens hello and nothing else, and a test can still fire hello by name.
@@ -51,7 +66,7 @@ func TestHelloBoundStaysFiveSecondsAndFires(t *testing.T) {
 		t.Errorf("production hello bound = %v, want 5s", got)
 	}
 	t.Setenv("STUB_HELLO_FAULT", slowHello)
-	err = newRig(t, fire("hello", 300*time.Millisecond)).startErr()
+	err = newRig(t, fire("hello", 2*time.Second)).startErr()
 	if err == nil || !strings.Contains(err.Error(), "hello timed out after ") {
 		t.Fatalf("got %T %v, want a hello timeout", err, err)
 	}
