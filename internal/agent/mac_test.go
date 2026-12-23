@@ -159,6 +159,30 @@ func TestSignedZeroOrNegativePeakIsNoPeak(t *testing.T) {
 	}
 }
 
+// The agent signs no such figure in the first place.
+func TestZeroOrNegativePeakIsNotSigned(t *testing.T) {
+	for _, v := range []int64{0, -5} {
+		if r := SignPeak(peakKey, Sign(peakKey, peakBase()), &v); r.PeakRSSKB != nil || r.PeakMAC != "" {
+			t.Errorf("%d: signed as %v %q", v, r.PeakRSSKB, r.PeakMAC)
+		}
+	}
+}
+
+// A null, repeated or differently-cased peak key loses the peak and nothing else.
+func TestOddPeakKeysLoseOnlyThePeak(t *testing.T) {
+	raw, _ := json.Marshal(signedPeak(t, peakBase(), 2048))
+	for _, extra := range []string{`"peak_rss_kb":null`, `"peak_mac":null`, `"peak_rss_kb":4096`, `"PEAK_RSS_KB":4096`} {
+		odd := strings.TrimSuffix(string(raw), "}") + "," + extra + "}"
+		r, err := VerifyResult(peakKey, []byte(odd))
+		if err != nil || r.Exit != 3 {
+			t.Errorf("%s: %+v %v", extra, r, err)
+		}
+		if p := VerifyPeak(peakKey, r); p != nil {
+			t.Errorf("%s: accepted %d", extra, *p)
+		}
+	}
+}
+
 // Nor does a peak that does not even decode fail the result.
 func TestPeakOfTheWrongTypeKeepsTheResult(t *testing.T) {
 	for field, bad := range map[string]any{"peak_rss_kb": "lots", "peak_mac": 7} {
