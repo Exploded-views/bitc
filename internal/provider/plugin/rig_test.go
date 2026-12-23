@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "__host" {
 		os.Exit(hostMain(os.Args[2:]))
 	}
+	widenRegistered()
 	dir, err := os.MkdirTemp("", "plugin-stub-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -91,12 +92,27 @@ func fire(name string, d time.Duration) rigOpt {
 }
 
 // rigBounds is fire with room for a slow start: a start re-executes the test binary and then the
-// stub, which on a loaded host can take longer than the real 5 s, so hello is a minute unless the
-// test means to fire it.
+// stub, which on a loaded host can take longer than the real 5 s, so hello (which also bounds
+// configure, the other half of a start) is a minute unless the test means to fire it.
 func rigBounds(fire map[string]time.Duration) map[string]time.Duration {
 	b := map[string]time.Duration{"hello": time.Minute}
 	maps.Copy(b, fire)
 	return b
+}
+
+// widenRegistered gives the adapters that config check builds through the registered factory the
+// same bounds.
+func widenRegistered() {
+	f, _ := provider.Lookup("stub", &config.Provider{Plugin: &config.PluginPin{}})
+	newPlugin := f.New
+	f.New = func(core *config.Provider, eff *config.Effective) (provider.Provider, error) {
+		p, err := newPlugin(core, eff)
+		if pp, ok := p.(*Provider); ok && err == nil {
+			pp.bounds = rigBounds(nil)
+		}
+		return p, err
+	}
+	provider.RegisterPlugin(f)
 }
 
 func newRig(t *testing.T, opts ...rigOpt) *rig {
