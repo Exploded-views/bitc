@@ -412,7 +412,8 @@ func (l *logTee) Write(p []byte) (int, error) {
 // agent waited for. When the System rewrote the command (wrapped), that process is a wrapper, and
 // its figure is the command's only if the wrapper lived to wait for it and the command ran: a job
 // the agent killed takes the wrapper with it, and 127 or 69 may be the wrapper saying it could not
-// start the command.
+// start the command. A wrapper that cannot join the namespaces ends 1, which is also the commonest
+// failure of a real command: that figure is kept, and the spec says so (section 9).
 func commandPeak(wrapped, killed bool, code int, peak *int64) *int64 {
 	if wrapped && (killed || code == 127 || code == exit.Unavailable) {
 		return nil

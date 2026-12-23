@@ -1651,17 +1651,20 @@ used more than this.
 
 - It is the largest single process among the command and the descendants that were waited for, not
   a sum. Processes that run side by side use more together than the figure says.
-- It is never below the peak that bitc itself had reached when it started the command (on a pod,
-  the agent's peak, after its installs). A small command therefore shows bitc's figure, not its own.
-- Memory of a descendant that nobody waited for is not in it. A job ended by SIGKILL may for that
-  reason read too low.
+- On Linux it is never below the peak that bitc itself had reached when it started the command (on
+  a pod, the agent's peak, after its installs). A small command therefore shows bitc's figure, not
+  its own.
+- Memory of a descendant that nobody waited for is not in it. A job ended by a signal (its time
+  limit, a cancel, the kernel's OOM killer) may for that reason read too low.
 - On a pod or host, setup steps and services are not counted.
 
 The field is left out, never written as 0, when:
 
 - the pool runs the job in a container (bitc waits for the container CLI, not for the job);
-- the command did not run (on a local run, a signal from outside that ends the process in the
-  instant before it becomes the command can still leave a figure, that of bitc's own process);
+- the command did not run, with two exceptions that can still leave a small figure, that of the
+  process which was to start it: a local run ended by a signal in the instant before that process
+  becomes the command, and an `ssh` host where the job's namespaces could not be joined (exit 1,
+  which cannot be told from the command's own);
 - on an `ssh` host, the agent killed the job at its time limit, or the job ended 127 or 69 (the
   figure there cannot be told from that of the process which sets up the job's namespaces);
 - the figure is unknown, which for a remote job includes a `result.json` without a valid peak
