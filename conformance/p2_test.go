@@ -18,6 +18,7 @@ type histLine struct {
 	Argv                            []string
 	Exit                            *int
 	TS                              string
+	PeakRSSKB                       *int64 `json:"peak_rss_kb"`
 }
 
 func history(t *testing.T, h *harness.H) []histLine {
@@ -139,6 +140,22 @@ func TestH1_HistoryLineFields(t *testing.T) {
 	if e.Pool != "lint" || e.Slot != 1 || e.Provider != "local" || !strings.HasSuffix(e.TS, "Z") ||
 		strings.Join(e.Argv, "|") != "sh|-c|exit 0|arg one" {
 		t.Fatalf("%+v", e)
+	}
+}
+
+func TestH1_HistoryEndHasPeakRSS(t *testing.T) {
+	h := harness.New(t)
+	h.HostConfig("[pools.lint]\n")
+	h.Run("run", "lint", "--", "sh", "-c", "exit 0")
+	hs := history(t, h)
+	if len(hs) != 2 || hs[0].Event != "start" || hs[1].Event != "end" {
+		t.Fatalf("%+v", hs)
+	}
+	if hs[0].PeakRSSKB != nil {
+		t.Errorf("start has a peak: %d", *hs[0].PeakRSSKB)
+	}
+	if p := hs[1].PeakRSSKB; p == nil || *p <= 0 {
+		t.Errorf("end has no positive peak: %v", p)
 	}
 }
 

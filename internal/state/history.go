@@ -32,6 +32,7 @@ type Event struct {
 	TreeClean     *bool          `json:"tree_clean,omitempty"` // git status --porcelain was empty at hold start
 	WaitMS        *int64         `json:"wait_ms,omitempty"`
 	RunMS         *int64         `json:"run_ms,omitempty"`
+	PeakRSSKB     *int64         `json:"-"` // stub: not written yet
 	Exit          *int           `json:"exit,omitempty"`
 	Outcome       string         `json:"outcome,omitempty"`
 	Reason        string         `json:"reason,omitempty"`

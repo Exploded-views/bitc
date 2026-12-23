@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +25,137 @@ func TestResultMAC(t *testing.T) {
 	raw, _ = json.Marshal(r)
 	if _, err := VerifyResult([]byte("another key another key another k"), raw); err == nil {
 		t.Fatal("wrong key accepted")
+	}
+}
+
+var peakKey = []byte("0123456789abcdef0123456789abcdef")
+
+func peakBase() ResultFile {
+	return ResultFile{Exit: 3, OutBytes: 10, ErrBytes: 2, OutSHA256: "a", ErrSHA256: "b", ArtifactsSHA256: "c"}
+}
+
+// signedPeak is a signed result carrying a signed peak; it fails the test if it carries none.
+func signedPeak(t *testing.T, base ResultFile, peak int64) ResultFile {
+	t.Helper()
+	r := SignPeak(peakKey, Sign(peakKey, base), &peak)
+	if r.PeakRSSKB == nil || r.PeakMAC == "" {
+		t.Fatal("SignPeak added no peak")
+	}
+	return r
+}
+
+// peakMACOf is the peak MAC as the format defines it, written out here.
+func peakMACOf(k []byte, mac, value string) string {
+	m := hmac.New(sha256.New, k)
+	m.Write([]byte("bitc-peak-v1\n" + mac + "\n" + value))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func TestPeakLeavesTheResultMACUnchanged(t *testing.T) {
+	without := Sign(peakKey, peakBase())
+	with := signedPeak(t, peakBase(), 2048)
+	if with.MAC != without.MAC {
+		t.Fatalf("mac %s with a peak, %s without", with.MAC, without.MAC)
+	}
+	if again := Sign(peakKey, with); again.MAC != without.MAC {
+		t.Fatal("mac covers the peak")
+	}
+	raw, _ := json.Marshal(with)
+	if _, err := VerifyResult(peakKey, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A bitc from before the peak decodes only these fields and rebuilds this canonical list.
+func TestResultWithAPeakVerifiesUnderTheOlderFieldList(t *testing.T) {
+	raw, _ := json.Marshal(signedPeak(t, peakBase(), 2048))
+	if !strings.Contains(string(raw), `"peak_rss_kb":2048`) || !strings.Contains(string(raw), `"peak_mac":"`) {
+		t.Fatalf("no peak in result.json: %s", raw)
+	}
+	var old struct {
+		Exit            int    `json:"exit"`
+		OutBytes        int64  `json:"out_bytes"`
+		ErrBytes        int64  `json:"err_bytes"`
+		OutSHA256       string `json:"out_sha256"`
+		ErrSHA256       string `json:"err_sha256"`
+		ArtifactsSHA256 string `json:"artifacts_sha256"`
+		MAC             string `json:"mac"`
+	}
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(map[string]any{"exit": old.Exit, "out_bytes": old.OutBytes, "err_bytes": old.ErrBytes,
+		"out_sha256": old.OutSHA256, "err_sha256": old.ErrSHA256, "artifacts_sha256": old.ArtifactsSHA256})
+	m := hmac.New(sha256.New, peakKey)
+	m.Write(b)
+	if !hmac.Equal([]byte(hex.EncodeToString(m.Sum(nil))), []byte(old.MAC)) {
+		t.Fatal("an older bitc would refuse this result")
+	}
+}
+
+func TestResultWithoutAPeakVerifies(t *testing.T) {
+	raw, _ := json.Marshal(SignPeak(peakKey, Sign(peakKey, peakBase()), nil))
+	if strings.Contains(string(raw), "peak_") {
+		t.Fatalf("an unknown peak is in result.json: %s", raw)
+	}
+	r, err := VerifyResult(peakKey, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := VerifyPeak(peakKey, r); p != nil {
+		t.Fatalf("a result without a peak gave %d", *p)
+	}
+}
+
+func TestPeakMACFormat(t *testing.T) {
+	r := signedPeak(t, peakBase(), 2048)
+	if want := peakMACOf(peakKey, r.MAC, "2048"); r.PeakMAC != want {
+		t.Fatalf("peak_mac %s, want %s", r.PeakMAC, want)
+	}
+	if p := VerifyPeak(peakKey, r); p == nil || *p != 2048 {
+		t.Fatalf("a good peak gave %v", p)
+	}
+}
+
+// A bad peak gives no figure and leaves the result itself valid.
+func TestBadPeakMACGivesNoPeakAndKeepsTheResult(t *testing.T) {
+	otherBase := peakBase()
+	otherBase.OutSHA256 = "other"
+	for name, c := range map[string]struct {
+		k    []byte
+		edit func(t *testing.T, r *ResultFile)
+	}{
+		"changed value": {peakKey, func(_ *testing.T, r *ResultFile) { v := int64(4096); r.PeakRSSKB = &v }},
+		"missing mac":   {peakKey, func(_ *testing.T, r *ResultFile) { r.PeakMAC = "" }},
+		"wrong key":     {[]byte("another key another key another k"), func(*testing.T, *ResultFile) {}},
+		"copied mac":    {peakKey, func(t *testing.T, r *ResultFile) { r.PeakMAC = signedPeak(t, otherBase, 2048).PeakMAC }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := signedPeak(t, peakBase(), 2048)
+			if p := VerifyPeak(peakKey, r); p == nil || *p != 2048 {
+				t.Fatalf("the untouched peak gave %v", p)
+			}
+			c.edit(t, &r)
+			if p := VerifyPeak(c.k, r); p != nil {
+				t.Fatalf("accepted %d", *p)
+			}
+			raw, _ := json.Marshal(r)
+			if _, err := VerifyResult(peakKey, raw); err != nil {
+				t.Fatal("the result itself was refused: ", err)
+			}
+		})
+	}
+}
+
+// Zero and negative are not figures, however well they are signed.
+func TestSignedZeroOrNegativePeakIsNoPeak(t *testing.T) {
+	for value, text := range map[int64]string{0: "0", -5: "-5"} {
+		r := Sign(peakKey, peakBase())
+		v := value
+		r.PeakRSSKB, r.PeakMAC = &v, peakMACOf(peakKey, r.MAC, text)
+		if p := VerifyPeak(peakKey, r); p != nil {
+			t.Errorf("%d: accepted %d", value, *p)
+		}
 	}
 }
 

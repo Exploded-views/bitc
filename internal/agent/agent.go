@@ -321,7 +321,7 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, stdout, stderr
 	_ = res.WriteState("begun", nil)
 	mark(MarkBegin)
-	code := runUntil(cctx, cmd, say, func(pid int) {
+	code, peak := runUntil(cctx, cmd, say, func(pid int) {
 		if s.Port == -1 {
 			_ = os.WriteFile(filepath.Join(res.Dir, "job.pid"), []byte(identity(pid)), 0o600)
 		}
@@ -331,7 +331,7 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	}
 	stdout.Close()
 	stderr.Close()
-	if _, err := res.Finish(k, code, work, s.Artifacts); err != nil {
+	if _, err := res.Finish(k, code, work, s.Artifacts, peak); err != nil {
 		say("results: " + err.Error())
 	}
 	_ = res.WriteState("ended", &code)
@@ -405,7 +405,8 @@ func (l *logTee) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func(pid int)) int {
+// runUntil runs cmd until it ends or ctx does, and returns its exit code and peak resident set.
+func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func(pid int)) (int, *int64) {
 	if err := cmd.Start(); err != nil {
 		// the reason (never the env) goes to the job's stderr stream and the agent log, spec 8.4 step 5
 		msg := fmt.Sprintf("bitc agent: cannot start %s: %v", cmd.Args[0], err)
@@ -413,18 +414,18 @@ func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func
 			fmt.Fprintln(cmd.Stderr, msg)
 		}
 		say(msg)
-		return 127
+		return 127, nil
 	}
 	started(cmd.Process.Pid)
 	done := make(chan error, 1)
 	exit.Go(func() { done <- cmd.Wait() })
 	select {
 	case err := <-done:
-		return exitCode(err, cmd)
+		return exitCode(err, cmd), nil
 	case <-ctx.Done():
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
-		return 124
+		return 124, nil
 	}
 }
 

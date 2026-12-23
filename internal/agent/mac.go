@@ -17,6 +17,20 @@ type ResultFile struct {
 	ErrSHA256       string `json:"err_sha256"`
 	ArtifactsSHA256 string `json:"artifacts_sha256"`
 	MAC             string `json:"mac"`
+
+	// The command's peak resident set in KiB and its own MAC. Neither is covered by mac.
+	PeakRSSKB *int64 `json:"peak_rss_kb,omitempty"`
+	PeakMAC   string `json:"peak_mac,omitempty"`
+}
+
+// SignPeak adds peak and its MAC to the already signed r.
+func SignPeak(k []byte, r ResultFile, peak *int64) ResultFile {
+	return r
+}
+
+// VerifyPeak is r's peak if its MAC verifies under K, else nil.
+func VerifyPeak(k []byte, r ResultFile) *int64 {
+	return nil
 }
 
 // canonical is the JSON of every field but mac, keys sorted, no spaces.

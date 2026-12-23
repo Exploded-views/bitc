@@ -88,7 +88,7 @@ func fileSum(p string) (int64, string, error) {
 }
 
 // Finish commits out.log and err.log, packs artifacts and writes the MACed result.json.
-func (r *Results) Finish(k []byte, exit int, workdir string, artifacts []string) (ResultFile, error) {
+func (r *Results) Finish(k []byte, exit int, workdir string, artifacts []string, peak *int64) (ResultFile, error) {
 	for _, n := range []string{"out.log", "err.log"} {
 		if _, err := os.Stat(filepath.Join(r.Dir, n+".part")); err == nil {
 			if err := r.Commit(n); err != nil {

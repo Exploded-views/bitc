@@ -46,6 +46,7 @@ type ExecResult struct {
 	TimedOut    bool           // the time limit ended the command (Code is exit.TimedOut)
 	Interrupted syscall.Signal // the signal bitc received, 0 if none
 	StartErr    error          // the command could not start (Code 126 or 127), or bitc could not record it (Code 69)
+	PeakRSSKB   *int64         // the command's peak resident set in KiB; nil when unknown or the command did not run
 }
 
 func isTTY(f *os.File) bool {
