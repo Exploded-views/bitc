@@ -31,8 +31,8 @@ func init() {
 // TestMain parses the flags (they are parsed after init) and sets the start seam under
 // -bypass-gate. A helper process (this test binary) that gets the flag does the same.
 func TestMain(m *testing.M) {
-	if os.Getenv(allocHelperEnv) == "1" { // this process is the command of a peak memory test
-		allocHelper()
+	if v := os.Getenv(allocHelperEnv); v != "" { // this process is the command of a peak memory test
+		allocHelper(v)
 	}
 	flag.Parse()
 	if bypassGate {

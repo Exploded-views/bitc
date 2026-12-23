@@ -87,7 +87,8 @@ func fileSum(p string) (int64, string, error) {
 	return n, hex.EncodeToString(h.Sum(nil)), err
 }
 
-// Finish commits out.log and err.log, packs artifacts and writes the MACed result.json.
+// Finish commits out.log and err.log, packs artifacts and writes the MACed result.json, with the
+// command's peak resident set when it is known.
 func (r *Results) Finish(k []byte, exit int, workdir string, artifacts []string, peak *int64) (ResultFile, error) {
 	for _, n := range []string{"out.log", "err.log"} {
 		if _, err := os.Stat(filepath.Join(r.Dir, n+".part")); err == nil {
@@ -118,7 +119,7 @@ func (r *Results) Finish(k []byte, exit int, workdir string, artifacts []string,
 	if _, rf.ArtifactsSHA256, err = fileSum(filepath.Join(r.Dir, "artifacts.tar.gz")); err != nil {
 		return rf, err
 	}
-	rf = Sign(k, rf)
+	rf = SignPeak(k, Sign(k, rf), peak)
 	b, _ := json.Marshal(rf)
 	f, err := r.Create("result.json")
 	if err != nil {

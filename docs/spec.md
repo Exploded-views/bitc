@@ -981,6 +981,11 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
    `out.log`, `err.log`, `artifacts.tar.gz` (regular files and dirs under declared paths, symlinks
    not followed), `result.json` (`exit`, `out_bytes`, `err_bytes`, `out_sha256`, `err_sha256`,
    `artifacts_sha256`, `mac` = HMAC-SHA256(K, the other fields as canonical JSON)).
+   When the command's peak memory is known (section 9), `result.json` also has `peak_rss_kb` and
+   `peak_mac` = HMAC-SHA256(K, `bitc-peak-v1\n` + `mac` + `\n` + the value in decimal). `mac` does
+   not cover these two fields, so a host that does not know them still verifies the result. A bad
+   peak (unsigned, wrongly signed, not a number, zero or negative) is ignored and never fails the
+   job.
    `state.json` (`phase`, `exit` when ended, `job`, `nonce` M, a per-job monotonic `seq`, `ts`, `mac`)
    is MACed and bound like `result.json`: HMAC-SHA256(K, `bitc-state-v1\n` + the other fields as
    canonical JSON). The host counts a state only if the MAC verifies under K for this job and M and
@@ -1627,7 +1632,7 @@ ACCOUNT/ install-secret (32 bytes; install16 = 16 hex of its sha256),
 
 **History:** `O_APPEND` lines under 4 KiB: `{ts (UTC, ms), event: "start"|"end"|"starved"|
 "fallback"|"reaped", pool, slot, job, pid, nested?, argv: [...], cwd, provider, resource?, sha?,
-wait_ms?, run_ms?, exit?, outcome? (`ok`, `command-failed`, `timed-out`, `interrupted`, ...),
+wait_ms?, run_ms?, peak_rss_kb?, exit?, outcome? (`ok`, `command-failed`, `timed-out`, `interrupted`, ...),
 reason?, head?, tree_clean?}` (the last two on a local run's `start` and `end`, as in
 `result.json`, 4); refusals write nothing; a `reason` over 512 bytes is
 cut there and ends ` [truncated]`; the 4 KiB bound is on the encoded line (JSON escaping
@@ -1638,6 +1643,29 @@ bitc's own short fields (`ts`, `event`, `outcome`, the numbers) are never cut, s
 per file (appends under 4 KiB, temp + rename, or a ticket's in-place write by its owner under
 `admit.lock`); no read-modify-write without the owning lock; every lock attempt non-blocking or
 bounded; no hold-and-wait; lock files never deleted while in use.
+
+**Peak memory:** `peak_rss_kb`, on an `end` line, is an integer in KiB taken from the kernel's
+`ru_maxrss` for the job's command when it was waited for. It is meant for picking pod sizes and
+local reservations. Read it as a ceiling for one process: no single waited-for process of the job
+used more than this.
+
+- It is the largest single process among the command and the descendants that were waited for, not
+  a sum. Processes that run side by side use more together than the figure says.
+- It is never below the peak that bitc itself had reached when it started the command (on a pod,
+  the agent's peak, after its installs). A small command therefore shows bitc's figure, not its own.
+- Memory of a descendant that nobody waited for is not in it. A job ended by SIGKILL may for that
+  reason read too low.
+- On a pod or host, setup steps and services are not counted.
+
+The field is left out, never written as 0, when:
+
+- the pool runs the job in a container (bitc waits for the container CLI, not for the job);
+- the command did not run (on a local run, a signal from outside that ends the process in the
+  instant before it becomes the command can still leave a figure, that of bitc's own process);
+- on an `ssh` host, the agent killed the job at its time limit, or the job ended 127 or 69 (the
+  figure there cannot be told from that of the process which sets up the job's namespaces);
+- the figure is unknown, which for a remote job includes a `result.json` without a valid peak
+  (8.4).
 
 ## 10. Security
 

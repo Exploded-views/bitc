@@ -159,6 +159,39 @@ func TestSignedZeroOrNegativePeakIsNoPeak(t *testing.T) {
 	}
 }
 
+// Nor does a peak that does not even decode fail the result.
+func TestPeakOfTheWrongTypeKeepsTheResult(t *testing.T) {
+	for field, bad := range map[string]any{"peak_rss_kb": "lots", "peak_mac": 7} {
+		raw, _ := json.Marshal(signedPeak(t, peakBase(), 2048))
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m[field] = bad
+		raw, _ = json.Marshal(m)
+		r, err := VerifyResult(peakKey, raw)
+		if err != nil || r.Exit != 3 {
+			t.Errorf("%s: %+v %v", field, r, err)
+		}
+		if p := VerifyPeak(peakKey, r); p != nil {
+			t.Errorf("%s: accepted %d", field, *p)
+		}
+	}
+}
+
+// A bad peak excuses nothing else: encoding/json reports only the first type error it meets, so one
+// in the peak must not hide one in a field the MAC covers.
+func TestPeakOfTheWrongTypeHidesNoOtherError(t *testing.T) {
+	raw, _ := json.Marshal(Sign(peakKey, ResultFile{OutSHA256: "a", ErrSHA256: "b", ArtifactsSHA256: "c"}))
+	bad := strings.Replace(string(raw), `"exit":0`, `"peak_rss_kb":"lots","exit":"x"`, 1)
+	if bad == string(raw) {
+		t.Fatalf("no exit in %s", raw)
+	}
+	if r, err := VerifyResult(peakKey, []byte(bad)); err == nil {
+		t.Fatalf("a result with a malformed exit was accepted: %+v", r)
+	}
+}
+
 func TestStateMACBoundAndDistinct(t *testing.T) {
 	k := []byte("0123456789abcdef0123456789abcdef")
 	exit := 7

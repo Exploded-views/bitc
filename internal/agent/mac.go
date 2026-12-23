@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 )
 
 // ResultFile is result.json in the pod (spec 8.4 step 6).
@@ -23,14 +24,37 @@ type ResultFile struct {
 	PeakMAC   string `json:"peak_mac,omitempty"`
 }
 
-// SignPeak adds peak and its MAC to the already signed r.
+// peakDomain separates a peak MAC from the result and state MACs.
+const peakDomain = "bitc-peak-v1\n"
+
+// peakMAC binds peak to one result through that result's mac.
+func peakMAC(k []byte, mac string, peak int64) string {
+	m := hmac.New(sha256.New, k)
+	m.Write([]byte(peakDomain + mac + "\n" + strconv.FormatInt(peak, 10)))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// SignPeak adds peak and its MAC to the already signed r. An unknown peak adds nothing.
 func SignPeak(k []byte, r ResultFile, peak *int64) ResultFile {
+	if peak == nil || *peak <= 0 {
+		return r
+	}
+	v := *peak
+	r.PeakRSSKB, r.PeakMAC = &v, peakMAC(k, r.MAC, v)
 	return r
 }
 
-// VerifyPeak is r's peak if its MAC verifies under K, else nil.
+// VerifyPeak is the peak of r, a result that VerifyResult accepted, if it is positive and its MAC
+// verifies under K, else nil.
 func VerifyPeak(k []byte, r ResultFile) *int64 {
-	return nil
+	if r.PeakRSSKB == nil || *r.PeakRSSKB <= 0 {
+		return nil
+	}
+	v := *r.PeakRSSKB
+	if !hmac.Equal([]byte(peakMAC(k, r.MAC, v)), []byte(r.PeakMAC)) {
+		return nil
+	}
+	return &v
 }
 
 // canonical is the JSON of every field but mac, keys sorted, no spaces.
@@ -47,11 +71,20 @@ func Sign(k []byte, r ResultFile) ResultFile {
 	return r
 }
 
-// VerifyResult accepts result.json only if its MAC verifies under K.
+// VerifyResult accepts result.json only if its MAC verifies under K. A peak that does not decode is
+// a bad peak, not a bad result, so the two peak fields are decoded apart from the others.
 func VerifyResult(k []byte, raw []byte) (ResultFile, error) {
-	var r ResultFile
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return r, err
+	var w struct {
+		ResultFile
+		Peak    json.RawMessage `json:"peak_rss_kb"` // these two shadow ResultFile's own
+		PeakMAC json.RawMessage `json:"peak_mac"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return w.ResultFile, err
+	}
+	r := w.ResultFile
+	if json.Unmarshal(w.Peak, &r.PeakRSSKB) != nil || json.Unmarshal(w.PeakMAC, &r.PeakMAC) != nil {
+		r.PeakRSSKB, r.PeakMAC = nil, "" // absent or of the wrong type
 	}
 	want := Sign(k, r).MAC
 	if !hmac.Equal([]byte(want), []byte(r.MAC)) {

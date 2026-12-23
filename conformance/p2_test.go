@@ -159,6 +159,20 @@ func TestH1_HistoryEndHasPeakRSS(t *testing.T) {
 	}
 }
 
+func TestH1_CommandThatDoesNotExistHasNoPeakRSS(t *testing.T) {
+	h := harness.New(t)
+	h.HostConfig("[pools.lint]\n")
+	r := h.Run("run", "lint", "--", "/nonexistent/bitc-test-cmd")
+	lines := strings.Split(strings.TrimSpace(string(must(os.ReadFile(filepath.Join(h.State, "history.jsonl"))))), "\n")
+	end := lines[len(lines)-1]
+	if r.Code != 127 || !strings.Contains(end, `"event":"end"`) {
+		t.Fatalf("%+v %s", r, end)
+	}
+	if strings.Contains(end, "peak_rss_kb") {
+		t.Fatalf("a command that never ran has a peak: %s", end)
+	}
+}
+
 func TestH3_RefusalsWriteNoHistory(t *testing.T) {
 	h := harness.New(t)
 	nodeRepo(t, h, "", nil)

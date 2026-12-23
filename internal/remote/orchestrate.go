@@ -332,7 +332,7 @@ func complete(ctx context.Context, j *Job, h provider.Handle, res provider.Resul
 			return nil, fmt.Errorf("%s result failed verification", h.ID)
 		}
 	}
-	return nil, nil
+	return agent.VerifyPeak(j.Spec.MacKey[:], rf), nil // a bad peak is left out, never a failure
 }
 
 func fetchArtifacts(ctx context.Context, j *Job, h provider.Handle) error {
@@ -385,7 +385,7 @@ func reapByName(j *Job) (found []string, listed bool) {
 
 func history(j *Job, event, resource string, code *int, peak *int64) {
 	e := state.Event{Event: event, Pool: j.P.Pool.Name, Job: j.P.Job, Pid: os.Getpid(), Argv: j.P.Args.Argv,
-		Cwd: j.P.Eff.Cwd, Provider: j.Type, Resource: resource, Sha: j.Spec.Sha, Exit: code}
+		Cwd: j.P.Eff.Cwd, Provider: j.Type, Resource: resource, Sha: j.Spec.Sha, Exit: code, PeakRSSKB: peak}
 	_ = state.AppendHistory(j.P.Layout.History(), e, j.Red)
 }
 

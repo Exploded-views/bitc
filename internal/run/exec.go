@@ -242,7 +242,7 @@ func Exec(ctx context.Context, s ExecSpec) (ExecResult, error) {
 				perr := &fs.PathError{Op: "fork/exec", Path: resolved.Path, Err: execErr}
 				return ExecResult{Code: startCode(perr), StartErr: perr}, nil
 			}
-			res := ExecResult{Code: codeOf(err, cmd.ProcessState), Interrupted: received}
+			res := ExecResult{Code: codeOf(err, cmd.ProcessState), Interrupted: received, PeakRSSKB: proc.PeakRSSKiB(cmd.ProcessState)}
 			if !tty {
 				reapStragglers(pgid, s.Grace)
 			}
