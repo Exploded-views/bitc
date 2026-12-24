@@ -134,8 +134,8 @@ bundle over `max_bundle`, default 1GiB, or a repository with no commit makes the
 creates nothing). The create request carries only the bundle's length, hash and ref name. No
 `deploy_secret` or clone URL is needed, no ref is pushed to any forge, and no forge credential
 reaches the pod. Once the pod's agent has started, bitc sends the bundle in one `PUT` to the pod's
-results server with the job's bearer token, and again while the proxy has no answer from the pod; the agent checks its length and hash and checks the
-commit out as the job user. A wrong-length or wrong-hash upload is refused and may be sent again;
+results server with the job's bearer token, and again, for at most 10 minutes, while the proxy has no
+answer from the pod; the agent checks its length and hash and checks the commit out as the job user. A wrong-length or wrong-hash upload is refused and may be sent again;
 a second one after a good one is refused (409), and bitc counts that as delivered.
 
 The agent waits up to 10 minutes after boot for the bundle (never past the job's deadline). If it

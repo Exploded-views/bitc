@@ -878,8 +878,9 @@ whichever comes first. After a network error, 404, 429, 502 to 504 or 520 to 524
 pauses of 1 s rising to 10 s, until the start timeout or 10 minutes after the first try, whichever is
 earlier; any other answer ends the job. A 404 is taken to mean that the proxy does not know the new pod
 yet; a wrong bearer looks the same, so the error names the last answer. Log and status are read between
-the tries, so a lost or restarted pod or a failed setup ends the job as at any other time. The agent waits for the bundle until the earlier of boot plus 10 minutes and the
-deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a
+the tries, so a lost or restarted pod or a failed setup ends the job as at any other time; only a `PUT`
+that is still streaming holds these reads up. The agent waits for the bundle until the earlier of boot
+plus 10 minutes and the deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a
 fallback. The host keeps the bundle under the accounting dir (`remote/runpod/upload`) and removes it
 once sent and at teardown.
 

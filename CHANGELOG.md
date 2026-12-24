@@ -14,7 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   does not know the pod yet, says so once, and sends again until the start timeout or 10 minutes after the
   first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
-  setup is reported at once and not as a failed upload.
+  setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
 
 ## [0.1.8] - 2026-12-21
 
