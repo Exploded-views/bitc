@@ -86,8 +86,9 @@ func TestAPodBootsBeginsAndExits(t *testing.T) {
 }
 
 // processOne starts a fake pod whose agent is process 1 of a namespace of its own, as in a real pod, with
-// argv as the job. exitLine waits for the job's EXIT marker and returns its code.
-func processOne(t *testing.T, argv ...string) (f *Fake, exitLine func() string) {
+// argv as the job. inLog reads the pod's log up to so many times, each read following it for 2 s, and returns
+// what the group of the pattern matched, "" when the log never showed it.
+func processOne(t *testing.T, argv ...string) (f *Fake, inLog func(pattern *regexp.Regexp, reads int) string) {
 	t.Helper()
 	attr := &syscall.SysProcAttr{Setpgid: true, Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
@@ -119,10 +120,9 @@ func processOne(t *testing.T, argv ...string) (f *Fake, exitLine func() string) 
 	if resp.StatusCode != 201 || err != nil || pod.ID == "" {
 		t.Fatalf("%s, %v", resp.Status, err)
 	}
-	exit := regexp.MustCompile(regexp.QuoteMeta(agent.MarkExit) + ` nn (\d+)`)
-	return f, func() string {
+	return f, func(pattern *regexp.Regexp, reads int) string {
 		log := ""
-		for range 20 { // one read of the log follows it for 2 s
+		for range reads {
 			resp, err := http.Get(f.URL() + "/v2/pods/" + pod.ID + "/logs")
 			if err != nil {
 				t.Fatal(err)
@@ -130,17 +130,22 @@ func processOne(t *testing.T, argv ...string) (f *Fake, exitLine func() string) 
 			log = ""
 			for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
 				log += sc.Text() + "\n"
-				if m := exit.FindStringSubmatch(sc.Text()); m != nil {
+				if m := pattern.FindStringSubmatch(sc.Text()); m != nil {
 					_ = resp.Body.Close()
 					return m[1]
 				}
 			}
 			_ = resp.Body.Close()
 		}
-		t.Fatalf("no exit marker:\n%s", log)
+		t.Logf("%s is not in the log:\n%s", pattern, log)
 		return ""
 	}
 }
+
+var (
+	beginLine = regexp.MustCompile("(" + regexp.QuoteMeta(agent.MarkBegin) + ") nn")
+	exitLine  = regexp.MustCompile(regexp.QuoteMeta(agent.MarkExit) + ` nn (\d+)`)
+)
 
 // Process 1 gets every process whose parent is gone. A job's ended orphan must leave the process table
 // while the job runs, and the job's own end must come through, by exit code and by signal.
@@ -152,8 +157,8 @@ i=0; while kill -0 $p 2>/dev/null; do i=$((i + 1)); [ $i -lt 100 ] || exit 5; sl
 		"signal":    {"kill -TERM $$; sleep 10", "143"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, exitLine := processOne(t, "sh", "-c", orphanGone+c.end)
-			if got := exitLine(); got != c.want {
+			_, inLog := processOne(t, "sh", "-c", orphanGone+c.end)
+			if got := inLog(exitLine, 20); got != c.want {
 				t.Errorf("the job ended %s, want %s (5: its ended orphan stayed in the process table)", got, c.want)
 			}
 		})
@@ -161,13 +166,17 @@ i=0; while kill -0 $p 2>/dev/null; do i=$((i + 1)); [ $i -lt 100 ] || exit 5; sl
 }
 
 // RunPod stops a container with a TERM to process 1. That must end the job and all it started, also
-// when the job itself ignores TERM: they hold a pipe open, and its end shows that they are gone.
+// when the job itself ignores TERM: they hold a pipe open, and its end shows that they are gone. The job's
+// own time limit ends them too, but then the agent lives and says so in the log.
 func TestAStopOfThePodEndsTheJob(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "held")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := processOne(t, "sh", "-c", `trap "" TERM; exec 9>"$0"; (sleep 300 &) ; echo up >&9; sleep 300`, fifo)
+	f, inLog := processOne(t, "sh", "-c", `trap "" TERM; exec 9>"$0"; (sleep 300 &) ; echo up >&9; sleep 300`, fifo)
+	if inLog(beginLine, 20) == "" {
+		t.Fatal("the job did not begin")
+	}
 	r, err := os.Open(fifo) // returns when the job has opened its end
 	if err != nil {
 		t.Fatal(err)
@@ -188,5 +197,8 @@ func TestAStopOfThePodEndsTheJob(t *testing.T) {
 	}
 	if rest, err := io.ReadAll(r); err != nil || len(rest) != 0 { // the end comes when nobody holds the pipe any more
 		t.Fatalf("after the stop: %q, %v", rest, err)
+	}
+	if code := inLog(exitLine, 1); code != "" {
+		t.Errorf("the agent outlived the stop and reported exit %s", code)
 	}
 }

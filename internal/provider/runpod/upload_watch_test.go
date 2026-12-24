@@ -110,14 +110,18 @@ func TestWatchEndsALasting404AtTheStartTimeout(t *testing.T) {
 	if puts < 2 || took < 1400*time.Millisecond || took > 6*time.Second {
 		t.Errorf("%d PUTs in %s, want several and an end at the limit", puts, took)
 	}
+	jobsMu.Lock()
+	j := jobs["pod-wait-limit"]
+	jobsMu.Unlock()
+	want := "code upload: HTTP 404, trying again until " + j.Deadline.Add(-j.Timeout).UTC().Format("15:04:05Z") // the start timeout, not the deadline
 	said := 0
 	for _, l := range sink.setup {
-		if strings.Contains(l, "code upload: HTTP 404, trying again until ") {
+		if strings.Contains(l, want) {
 			said++
 		}
 	}
 	if said != 1 {
-		t.Errorf("the wait was announced %d times in %q, want once", said, sink.setup)
+		t.Errorf("%q stands %d times in %q, want once", want, said, sink.setup)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the bundle dir is still there: %v", err)
@@ -274,7 +278,8 @@ func TestWatchSendsNothingToAPodWhoseSetupFailed(t *testing.T) {
 }
 
 // A log stream that stays open and says nothing must not hold the next try up until the next status read.
-// The stream is read between the second try and the third: the pause there is longer than the one between two log reads.
+// The stream is read between the second try and the third: both pauses are equally long, but the one between two log
+// reads starts first.
 func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	const id = "pod-quiet"
 	var puts, reads, logs, readsAtSecond, logsAtSecond, between, logsBetween atomic.Int64
