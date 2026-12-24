@@ -41,24 +41,20 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 	var logBackoff time.Duration // the last 429 wait (unscaled); 0 after a good read
 	dbg := debugWatch()
 	offs := map[provider.Stream]int64{}
-	// uploadCode sends the upload transport's bundle, once: the agent waits for it. It is called at
-	// the BOOT marker and at the first verified state read, whichever comes first (the log stream is
-	// lossy, so BOOT may never show); the bundle is taken out of the map first, so a second call
-	// finds nothing, and it is removed once sent and on every way out of here.
-	uploadCode := func() (provider.Result, error) {
-		up := takeUpload(h.ID)
-		if up == nil {
-			return provider.Result{}, nil
+	// startCode takes the upload transport's bundle, once: the agent waits for it. It is called at the
+	// BOOT marker and at the first verified state read, whichever comes first (the log stream is
+	// lossy, so BOOT may never show); the bundle is taken out of the map, so a second call finds
+	// nothing. The loop's last step sends it, and it is removed once sent and on every way out of here.
+	var code *sending
+	defer func() {
+		if code != nil {
+			code.up.close()
 		}
-		err := p.sendCode(ctx, h, up, j.Deadline.Add(-j.Timeout), hex.EncodeToString(j.Bearer[:]))
-		up.close()
-		switch {
-		case err == nil:
-			return provider.Result{}, nil
-		case ctx.Err() != nil:
-			return provider.Result{Began: began}, ctx.Err()
+	}()
+	startCode := func() {
+		if up := takeUpload(h.ID); up != nil {
+			code = p.newSending(up, time.Now(), j.Deadline.Add(-j.Timeout))
 		}
-		return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
 	}
 	// tail copies what the results server has past the forwarded offsets into the sink (spec 8.7:
 	// after BEGIN the command's output comes from out.log and err.log by Range, about every 2s).
@@ -75,6 +71,9 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 		// start timeout: no BEGIN by create + start_timeout (= D - timeout). The pod exists, so the
 		// host tears it down and exits 75, never a fallback (spec 8.2).
 		if startBy := j.Deadline.Add(-j.Timeout); !began && time.Now().After(startBy) {
+			if code != nil {
+				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, code.late())
+			}
 			return provider.Result{}, fmt.Errorf("pod %s did not start the command within %d min", h.ID, int(startBy.Sub(j.Created).Minutes()))
 		}
 		// the agent kills the command at min(BEGIN + timeout, D); the host waits a grace for that
@@ -92,6 +91,9 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			slice := min(p.scale(60*time.Second), max(time.Until(nextStatus), p.scale(time.Second)))
 			if began {
 				slice = min(slice, p.scale(2*time.Second))
+			}
+			if code != nil { // the next try is due before the slice would end
+				slice = min(slice, max(time.Until(code.next), p.scale(time.Second)))
 			}
 			began0 := time.Now()
 			ls, st, err := p.logSlice(ctx, h.ID, slice)
@@ -126,6 +128,9 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			nextLog = time.Now().Add(p.scale(wait))
 		} else {
 			wake := minTime(nextLog, nextStatus)
+			if code != nil {
+				wake = minTime(wake, code.next)
+			}
 			if began {
 				wake = minTime(wake, nextTail)
 			}
@@ -151,10 +156,8 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				if began && boots > 1 {
 					return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
 				}
-				// upload transport: the agent waits for the bundle, so it goes now, before BEGIN
-				if res, err := uploadCode(); err != nil {
-					return res, err
-				}
+				// upload transport: the agent waits for the bundle, so it goes in this round, before BEGIN
+				startCode()
 			case m.Kind == agent.MarkSetupFailed:
 				// the agent's class decides 69 (repo) or 75 (infra, missing or unparsable: m.Class
 				// is "" then); the host tears the pod down either way (spec 8.2, 8.4, 15.9)
@@ -208,9 +211,7 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			if st, ok := p.verifiedState(ctx, h, j, &maxSeq, dbg); ok {
 				// a verified state proves the server is up and the MAC is right: the bundle goes now
 				// when the log stream has not shown BOOT (a no-op once it has been sent)
-				if res, err := uploadCode(); err != nil {
-					return res, err
-				}
+				startCode()
 				ended := st.Phase == "ended" && st.Exit != nil
 				if !began && (st.Phase == "begun" || st.Phase == "ended") {
 					began = true
@@ -226,6 +227,21 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 					tail()
 					return provider.Result{Exit: *st.Exit, Began: true, Why: why}, nil
 				}
+			}
+		}
+		if code != nil && !time.Now().Before(code.next) {
+			first := code.last == ""
+			done, err := p.tryCode(ctx, h, code, hex.EncodeToString(j.Bearer[:]))
+			switch {
+			case err != nil && ctx.Err() != nil:
+				return provider.Result{Began: began}, ctx.Err()
+			case err != nil:
+				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
+			case done:
+				code.up.close()
+				code = nil
+			case first:
+				out.Setup(fmt.Sprintf("code upload: %s, trying again until %s", code.last, code.until.UTC().Format("15:04:05Z")))
 			}
 		}
 	}

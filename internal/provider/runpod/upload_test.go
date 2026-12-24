@@ -305,7 +305,7 @@ func TestUploadAbsentKeepsTheDeployKeyAndSendsNoCode(t *testing.T) {
 	}
 }
 
-// ---- sending the bundle (sendCode and the Watch hook) ----
+// ---- sending the bundle (tryCode and the Watch hook) ----
 
 // putRec is one PUT the code server saw.
 type putRec struct {
@@ -513,55 +513,111 @@ func TestWatchSendsTheBundleOnTheFirstVerifiedStateOnceOnly(t *testing.T) {
 	}
 }
 
-// The start deadline ends the retries: with it already past, sendCode makes no more attempts and
-// says so, however the pod answered.
-func TestSendCodeStopsRetryingAtTheStartDeadline(t *testing.T) {
-	cs := newCodeServer(t, []int{502}, true, nil)
-	p := codeProvider(cs)
-	up, _ := codeUpload(t, "pod-deadline", []byte("bundle bytes"))
-	err := p.sendCode(context.Background(), provider.Handle{ID: "pod-deadline", ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(-time.Second), "bearer")
-	if err == nil || !strings.Contains(err.Error(), "not accepted before the start timeout") {
-		t.Fatalf("sendCode: %v, want the start timeout", err)
+// tryAll sends as Watch does, one try after the other with the pauses between, until an end.
+func tryAll(ctx context.Context, p *Provider, h provider.Handle, up *upload, until time.Time) error {
+	s := &sending{up: up, until: until}
+	for {
+		if done, err := p.tryCode(ctx, h, s, "bearer"); done || err != nil {
+			return err
+		}
+		time.Sleep(time.Until(s.next))
 	}
 }
 
-// A cancelled context is the caller's error, not a start timeout, and ends the retries.
-func TestSendCodeReturnsTheContextErrorWhenCancelled(t *testing.T) {
+// With the limit already past there is no further try, and the error says that no answer came.
+func TestTryCodeMakesNoTryAfterTheLimit(t *testing.T) {
+	cs := newCodeServer(t, []int{204}, true, nil)
+	up, _ := codeUpload(t, "pod-deadline", []byte("bundle bytes"))
+	err := tryAll(context.Background(), codeProvider(cs), provider.Handle{ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(-time.Second))
+	if err == nil || err.Error() != "not accepted in time (last answer: none)" || len(cs.received()) != 0 {
+		t.Fatalf("tryCode: %v after %d PUTs, want the limit and no PUT", err, len(cs.received()))
+	}
+}
+
+// A cancelled context is the caller's error, not a timeout.
+func TestTryCodeReturnsTheContextErrorWhenCancelled(t *testing.T) {
 	cs := newCodeServer(t, []int{502}, true, nil)
-	p := codeProvider(cs)
 	up, _ := codeUpload(t, "pod-cancel", []byte("bundle bytes"))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := p.sendCode(ctx, provider.Handle{ID: "pod-cancel", ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(time.Hour), "bearer")
+	err := tryAll(ctx, codeProvider(cs), provider.Handle{ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(time.Hour))
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("sendCode: %v, want context.Canceled", err)
+		t.Fatalf("tryCode: %v, want context.Canceled", err)
 	}
 }
 
-// 201 is not something the agent sends: only 204 and 409 are done.
-func TestSendCodeAcceptsOnly204And409(t *testing.T) {
-	for code, ok := range map[int]bool{204: true, 409: true, 201: false, 200: false, 403: false} {
+// Only 204 and 409 are done. An answer that may come from the proxy alone is tried again with a pause
+// that doubles from 1 s to 10 s; any other ends the upload.
+func TestTryCodeSortsTheAnswers(t *testing.T) {
+	const done, again, final = "done", "again", "final"
+	for code, want := range map[int]string{
+		204: done, 409: done,
+		404: again, 429: again, 502: again, 503: again, 504: again, 520: again, 522: again, 524: again,
+		200: final, 201: final, 400: final, 401: final, 403: final, 413: final, 500: final, 501: final, 505: final, 507: final, 519: final, 525: final,
+	} {
 		cs := newCodeServer(t, []int{code}, true, nil)
 		p := codeProvider(cs)
+		p.scale = nil
 		up, _ := codeUpload(t, "pod-codes-"+strconv.Itoa(code), []byte("b"))
-		err := p.sendCode(context.Background(), provider.Handle{ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(time.Hour), "bearer")
-		if (err == nil) != ok {
-			t.Errorf("%d: %v, done = %v", code, err, ok)
+		s := &sending{up: up, until: time.Now().Add(time.Hour)}
+		for i, pause := range []time.Duration{1, 2, 4, 8, 10, 10} {
+			ok, err := p.tryCode(context.Background(), provider.Handle{ResultsURL: cs.srv.URL + "/"}, s, "bearer")
+			got := again
+			if ok {
+				got = done
+			} else if err != nil {
+				got = final
+			}
+			if got != want || ok && err != nil {
+				t.Errorf("%d: %s (%v), want %s", code, got, err, want)
+			}
+			if got != again || want != again {
+				break
+			}
+			if d := time.Until(s.next); d > pause*time.Second || d < pause*time.Second-500*time.Millisecond {
+				t.Errorf("%d: the pause after try %d is %s, want %d s", code, i+1, d, pause)
+			}
 		}
 	}
 }
 
-// A pod that never stops answering 404 ends at the start deadline, and the error names the 404: the
-// agent answers a wrong bearer the same way, so the retries must not hide it.
-func TestSendCodeNamesA404ThatLastsToTheStartDeadline(t *testing.T) {
+// The error names what was seen last: a network error after an answer, and a last try that the limit
+// cut off beside the answer before it.
+func TestTryCodeNamesTheLastAnswer(t *testing.T) {
+	up, _ := codeUpload(t, "pod-last", []byte("bundle bytes"))
 	cs := newCodeServer(t, []int{404}, true, nil)
-	p := codeProvider(cs)
-	up, _ := codeUpload(t, "pod-404", []byte("bundle bytes"))
-	err := p.sendCode(context.Background(), provider.Handle{ID: "pod-404", ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(500*time.Millisecond), "bearer")
-	if err == nil || !strings.Contains(err.Error(), "not accepted before the start timeout (last: HTTP 404)") {
-		t.Fatalf("sendCode: %v, want the start timeout naming HTTP 404", err)
+	p, h := codeProvider(cs), provider.Handle{ResultsURL: cs.srv.URL + "/"}
+	s := &sending{up: up, until: time.Now().Add(time.Hour)}
+	if ok, err := p.tryCode(context.Background(), h, s, "bearer"); ok || err != nil || s.last != "HTTP 404" {
+		t.Fatalf("first try: %v, %v, last %q", ok, err, s.last)
 	}
-	if n := len(cs.received()); n < 2 {
-		t.Errorf("%d PUTs, want the 404 tried again", n)
+	cs.srv.Close()
+	if ok, err := p.tryCode(context.Background(), h, s, "bearer"); ok || err != nil || s.last != "network error" {
+		t.Fatalf("second try: %v, %v, last %q, want the network error", ok, err, s.last)
+	}
+
+	stop := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-stop
+	}))
+	defer slow.Close()
+	defer close(stop)
+	s = &sending{up: up, until: time.Now().Add(200 * time.Millisecond), last: "HTTP 404"}
+	_, err := p.tryCode(context.Background(), provider.Handle{ResultsURL: slow.URL + "/"}, s, "bearer")
+	if err == nil || err.Error() != "not accepted in time (last answer: HTTP 404; the last try was cut off)" {
+		t.Fatalf("cut off try: %v", err)
+	}
+}
+
+// The upload ends at the start timeout, or 10 minutes after the first try when that is earlier: the
+// agent waits no longer for its bundle.
+func TestNewSendingEndsAtTheEarlierLimit(t *testing.T) {
+	now := time.Now()
+	p := &Provider{}
+	for in, want := range map[time.Duration]time.Duration{4 * time.Minute: 4 * time.Minute, 20 * time.Minute: 10 * time.Minute} {
+		if s := p.newSending(nil, now, now.Add(in)); !s.until.Equal(now.Add(want)) || !s.next.Equal(now) {
+			t.Errorf("start timeout in %s: until %s, want %s", in, s.until.Sub(now), want)
+		}
 	}
 }
