@@ -4,9 +4,11 @@ package agent
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -59,7 +61,52 @@ func (RealSystem) InstallPackages(names []string) error {
 	return nil
 }
 
-const jobUID, jobGID = 10001, 10001
+// The job user's number, for user and group alike. Each pod draws its own: the kernel counts some
+// limits (inotify instances, for one) for a user number over all containers of a machine, so pods
+// that share a number share the limit. The range is above the numbers images give their users and
+// below 65534, so it also fits a user namespace of 65536 numbers.
+const (
+	fixedJobID = 10001 // of older versions, and when the drawn number can't be kept
+	minJobID   = 20000
+	maxJobID   = 59999
+)
+
+func drawJobID() int { return minJobID + rand.IntN(maxJobID-minJobID+1) }
+
+// jobID gives the job user's number. Provisioning and the attach both ask, so the first call draws
+// it and keeps it in the passwd file at path, and later calls read it there. That file comes with
+// the image: a line for the job user with any other number is an error, never a number to run as.
+func jobID(path, home string, draw func() int) (int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fixedJobID, nil
+	}
+	used := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Split(l, ":")
+		if len(f) > 3 {
+			used[f[2]], used[f[3]] = true, true
+		}
+		if f[0] != "bitcjob" {
+			continue
+		}
+		if len(f) > 3 && f[2] == f[3] {
+			if id, err := strconv.Atoi(f[2]); err == nil && (id == fixedJobID || id >= minJobID && id <= maxJobID) {
+				return id, nil
+			}
+		}
+		return 0, fmt.Errorf("%s has a line for bitcjob that bitc did not write", path)
+	}
+	id := draw()
+	for used[strconv.Itoa(id)] {
+		id = draw()
+	}
+	// no useradd dependency: a passwd line is enough for HOME and tools that ask
+	if err := ensurePasswdLine(path, "bitcjob", fmt.Sprintf("bitcjob:x:%d:%d:bitc job:%s:/bin/sh", id, id, home)); err != nil {
+		return fixedJobID, nil
+	}
+	return id, nil
+}
 
 func (RealSystem) EnsureJobUser() (int, int, string, error) {
 	home := "/home/bitcjob"
@@ -69,10 +116,11 @@ func (RealSystem) EnsureJobUser() (int, int, string, error) {
 	if err := ensureDir(home, 0o700); err != nil {
 		return 0, 0, "", err
 	}
-	// no useradd dependency: an /etc/passwd line is enough for HOME and tools that ask; once, so
-	// provisioning and the attach (both ensure the user) leave one line
-	_ = ensurePasswdLine("/etc/passwd", "bitcjob", fmt.Sprintf("bitcjob:x:%d:%d:bitc job:%s:/bin/sh", jobUID, jobGID, home))
-	return jobUID, jobGID, home, os.Chown(home, jobUID, jobGID)
+	id, err := jobID("/etc/passwd", home, drawJobID)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	return id, id, home, os.Chown(home, id, id)
 }
 
 func (RealSystem) MountTmpfs(dir string) (func() error, error) {
@@ -125,6 +173,9 @@ func ensurePasswdLine(path, name, line string) error {
 			if strings.HasPrefix(l, name+":") {
 				return nil
 			}
+		}
+		if len(b) > 0 && b[len(b)-1] != '\n' { // else the new line would be the end of the last one
+			line = "\n" + line
 		}
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
