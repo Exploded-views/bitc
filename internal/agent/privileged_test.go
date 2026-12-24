@@ -126,7 +126,7 @@ func TestPrivilegedAgent(t *testing.T) {
 	}
 	_ = os.Remove("/tmp/bitc-privileged-key-seen")
 	plantSSHSentinel(t)
-	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\ncat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -v '^PWD$' | sort\n")
+	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\nid -g\nstat -c %u:%g \"$HOME\"\ncat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -v '^PWD$' | sort\n")
 	root, err := os.MkdirTemp("", "bitc-rig-")
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +158,8 @@ func TestPrivilegedAgent(t *testing.T) {
 	})
 	t.Run("job_runs_as_its_own_uid_with_only_remote_env", func(t *testing.T) {
 		out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
-		if code != 0 || string(out) != jobUser(t)+"\nA\nHOME\nPATH\n" {
+		u := jobUser(t) // user, group and the owner of its home
+		if code != 0 || string(out) != u+"\n"+u+"\n"+u+":"+u+"\nA\nHOME\nPATH\n" {
 			t.Fatalf("code %d, out %q\n%s", code, out, log.String())
 		}
 	})

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -76,7 +77,7 @@ func drawJobID() int { return minJobID + rand.IntN(maxJobID-minJobID+1) } //noli
 // jobID gives the job user's number. Provisioning and the attach both ask, so the first call draws
 // it and keeps it in the passwd file at path, and later calls read it there. That file comes with
 // the image: a line for the job user with any other number is an error, never a number to run as.
-func jobID(path, home string, draw func() int) (int, error) {
+func jobID(path, _, home string, draw func() int, _ io.Writer) (int, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return fixedJobID, nil
@@ -116,7 +117,7 @@ func (RealSystem) EnsureJobUser() (int, int, string, error) {
 	if err := ensureDir(home, 0o700); err != nil {
 		return 0, 0, "", err
 	}
-	id, err := jobID("/etc/passwd", home, drawJobID)
+	id, err := jobID("/etc/passwd", "/etc/group", home, drawJobID, os.Stderr)
 	if err != nil {
 		return 0, 0, "", err
 	}
