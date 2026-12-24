@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unknown
   ([#139](https://github.com/Exploded-views/bitc/issues/139)).
 
+### Changed
+
+- `--local` and `BITC_PROVIDER=local` need a pool whose providers include `local`; on any other pool
+  bitc exits 64 and says what to do instead: leave the flag or the variable out, or use a pool that
+  lists `local`. `bitc config hook-env` does the same while the variable is set.
+
 ## [0.1.8] - 2026-12-21
 
 ### Added
