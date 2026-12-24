@@ -12,7 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With `transport = { kind = "upload" }` on RunPod, one 404 answer to the code upload no longer ends the
   job with exit 75 before its command runs. Right after the start bitc takes a 404 to mean that the proxy
   does not know the pod yet, says so once, and sends again until the start timeout or 10 minutes after the
-  first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail.
+  first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail; network
+  errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
   setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
 

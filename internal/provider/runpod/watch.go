@@ -229,6 +229,10 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				}
 			}
 		}
+		if began && code != nil { // the pod has it: only its answer was lost
+			code.up.close()
+			code = nil
+		}
 		if code != nil && !time.Now().Before(code.next) {
 			first := code.last == ""
 			done, err := p.tryCode(ctx, h, code, hex.EncodeToString(j.Bearer[:]))
@@ -238,6 +242,9 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			case err != nil:
 				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
 			case done:
+				if code.tries > 1 {
+					out.Setup(fmt.Sprintf("code upload: taken after %d tries, %.0f s", code.tries, time.Since(code.from).Seconds()))
+				}
 				code.up.close()
 				code = nil
 			case first:

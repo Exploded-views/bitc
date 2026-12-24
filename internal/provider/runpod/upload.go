@@ -126,11 +126,13 @@ type sending struct {
 	pause time.Duration // the last pause (unscaled)
 	last  string        // the last answer that was not an acceptance
 	cut   bool          // the last try was cut off by until
+	from  time.Time     // when the first try was due
+	tries int
 }
 
 // newSending is the bundle's first try at now, with startBy the start timeout.
 func (p *Provider) newSending(up *upload, now, startBy time.Time) *sending {
-	return &sending{up: up, until: minTime(startBy, now.Add(p.scaled(codeWait))), next: now}
+	return &sending{up: up, until: minTime(startBy, now.Add(p.scaled(codeWait))), next: now, from: now}
 }
 
 // retryCode reports whether an answer to the PUT says nothing about the bundle, so that it is sent
@@ -158,6 +160,7 @@ func (p *Provider) tryCode(ctx context.Context, h provider.Handle, s *sending, b
 	}
 	tctx, cancel := context.WithDeadline(ctx, s.until)
 	defer cancel()
+	s.tries++
 	code, err := p.putOnce(tctx, h.ResultsURL+"code.bundle", s.up, bearer)
 	switch {
 	case ctx.Err() != nil:
