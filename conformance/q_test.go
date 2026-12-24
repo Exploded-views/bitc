@@ -145,6 +145,13 @@ func TestQ7_ForcedLocalOnARemoteOnlyPoolIs64(t *testing.T) {
 	refused("BITC_PROVIDER", []string{"BITC_PROVIDER=local"}, envLine, "run")
 	refused("--local --detach", nil, flagLine, "run", "--local", "--detach")
 	refused("BITC_PROVIDER, --detach", []string{"BITC_PROVIDER=local"}, envLine, "run", "--detach")
+	hook := []string{"config", "hook-env", "heavy", "--slot", "1"}
+	if r := h.RunWith([]string{"BITC_PROVIDER=local"}, hook...); r.Code != 64 || r.Stdout != "" || r.Stderr != envLine {
+		t.Errorf("config hook-env: want 64 and %q: %+v", envLine, r)
+	}
+	if r := h.Run(hook...); r.Code != 64 || r.Stderr != "bitc: pool heavy has 1 slots and no env hook\n" { // past the refusal
+		t.Errorf("config hook-env without the variable: %+v", r)
+	}
 	if r := h.Run("run", "heavy", "--", "echo", "remote"); r.Code != 0 || r.Stdout != "remote\n" || !strings.Contains(r.Stderr, "bitc: fake: heavy job ") {
 		t.Fatalf("without either the job goes remote: %+v", r)
 	}
