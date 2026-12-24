@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
   setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
+- Each pod now runs its job under a user and group number of its own, drawn from 20000 to 59999, where
+  every pod used 10001 before. The kernel counts some limits, inotify instances for one, for a user number
+  over all containers of a machine, so jobs could fail with "too many open files" because of other pods
+  there. An image that holds files for owner 10001 must no longer count on the job owning them. An image
+  with a `bitcjob` line of its own in `/etc/passwd`, with a number that bitc does not use, now fails the
+  setup (`job-user`, exit 75); the line was ignored before. When no number can be drawn or written down, the job
+  runs as 10001 as before and the pod's log says so.
 
 ## [0.1.8] - 2026-12-21
 

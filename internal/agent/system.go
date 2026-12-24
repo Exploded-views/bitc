@@ -67,26 +67,45 @@ func (RealSystem) InstallPackages(names []string) error {
 // that share a number share the limit. The range is above the numbers images give their users and
 // below 65534, so it also fits a user namespace of 65536 numbers.
 const (
-	fixedJobID = 10001 // of older versions, and when the drawn number can't be kept
+	fixedJobID = 10001 // of older versions, and when no drawn number can be had or kept
 	minJobID   = 20000
 	maxJobID   = 59999
+	maxDraws   = 1000 // an image's file can take every number of the range
 )
 
 func drawJobID() int { return minJobID + rand.IntN(maxJobID-minJobID+1) } //nolint:gosec // G404: the number spreads pods over a limit; it is no secret
 
 // jobID gives the job user's number. Provisioning and the attach both ask, so the first call draws
-// it and keeps it in the passwd file at path, and later calls read it there. That file comes with
-// the image: a line for the job user with any other number is an error, never a number to run as.
-func jobID(path, _, home string, draw func() int, _ io.Writer) (int, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return fixedJobID, nil
+// it and keeps it in the passwd file, and later calls read it there. That file comes with the
+// image: a line for the job user with any other number is an error, never a number to run as.
+// Numbers that the image's passwd and group files hold are not drawn. log gets a line when the
+// job user has the fixed number because no drawn one could be had.
+func jobID(passwd, group, home string, draw func() int, log io.Writer) (int, error) {
+	fixed := func(why any) int {
+		fmt.Fprintf(log, "bitc agent: the job user has the number %d, which pods may share: %v\n", fixedJobID, why)
+		return fixedJobID
 	}
-	used := map[string]bool{}
+	b, err := os.ReadFile(passwd)
+	if err != nil {
+		return fixed(err), nil
+	}
+	used := map[int]bool{}
+	take := func(field string) {
+		if id, err := strconv.Atoi(strings.TrimSpace(field)); err == nil {
+			used[id] = true
+		}
+	}
+	groups, _ := os.ReadFile(group) // an image without one has no groups to avoid
+	for _, l := range strings.Split(string(groups), "\n") {
+		if f := strings.Split(l, ":"); len(f) > 2 {
+			take(f[2])
+		}
+	}
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Split(l, ":")
 		if len(f) > 3 {
-			used[f[2]], used[f[3]] = true, true
+			take(f[2])
+			take(f[3])
 		}
 		if f[0] != "bitcjob" {
 			continue
@@ -96,15 +115,19 @@ func jobID(path, _, home string, draw func() int, _ io.Writer) (int, error) {
 				return id, nil
 			}
 		}
-		return 0, fmt.Errorf("%s has a line for bitcjob that bitc did not write", path)
+		return 0, fmt.Errorf("%s has a line for bitcjob that bitc did not write", passwd)
 	}
 	id := draw()
-	for used[strconv.Itoa(id)] {
+	for n := 1; used[id]; n++ {
+		if n == maxDraws {
+			id = fixed("no free number found") // written down below, so the next call agrees
+			break
+		}
 		id = draw()
 	}
 	// no useradd dependency: a passwd line is enough for HOME and tools that ask
-	if err := ensurePasswdLine(path, "bitcjob", fmt.Sprintf("bitcjob:x:%d:%d:bitc job:%s:/bin/sh", id, id, home)); err != nil {
-		return fixedJobID, nil
+	if err := ensurePasswdLine(passwd, "bitcjob", fmt.Sprintf("bitcjob:x:%d:%d:bitc job:%s:/bin/sh", id, id, home)); err != nil {
+		return fixed(err), nil
 	}
 	return id, nil
 }
