@@ -427,6 +427,7 @@ func TestWatchSendsTheBundleAfterBootWithTheBearerAndTheExactBytes(t *testing.T)
 		{"204", []int{204}, 1},
 		{"502 then 204", []int{502, 204}, 2},
 		{"503, 504, then 204", []int{503, 504, 204}, 3},
+		{"404 (the proxy does not know the new pod yet), then 204", []int{404, 404, 204}, 3},
 		{"409 counts as done", []int{409}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -462,7 +463,7 @@ func TestWatchSendsTheBundleAfterBootWithTheBearerAndTheExactBytes(t *testing.T)
 // with a plain error: not a setup failure of the agent, so the exit is 75 and the pod is torn down.
 func TestWatchFailsTheJobWhenThePodRefusesTheBundle(t *testing.T) {
 	data := []byte("bundle bytes")
-	for _, code := range []int{400, 404, 413, 500} {
+	for _, code := range []int{400, 413, 500} {
 		cs := newCodeServer(t, []int{code}, true, nil)
 		res, dir, err := codeWatch(t, "pod-refuse-"+strconv.Itoa(code), cs, data)
 		if err == nil || !strings.Contains(err.Error(), "code upload failed") || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(code)) {
@@ -547,5 +548,20 @@ func TestSendCodeAcceptsOnly204And409(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("%d: %v, done = %v", code, err, ok)
 		}
+	}
+}
+
+// A pod that never stops answering 404 ends at the start deadline, and the error names the 404: the
+// agent answers a wrong bearer the same way, so the retries must not hide it.
+func TestSendCodeNamesA404ThatLastsToTheStartDeadline(t *testing.T) {
+	cs := newCodeServer(t, []int{404}, true, nil)
+	p := codeProvider(cs)
+	up, _ := codeUpload(t, "pod-404", []byte("bundle bytes"))
+	err := p.sendCode(context.Background(), provider.Handle{ID: "pod-404", ResultsURL: cs.srv.URL + "/"}, up, time.Now().Add(500*time.Millisecond), "bearer")
+	if err == nil || !strings.Contains(err.Error(), "not accepted before the start timeout (last: HTTP 404)") {
+		t.Fatalf("sendCode: %v, want the start timeout naming HTTP 404", err)
+	}
+	if n := len(cs.received()); n < 2 {
+		t.Errorf("%d PUTs, want the 404 tried again", n)
 	}
 }
