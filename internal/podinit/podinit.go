@@ -26,7 +26,7 @@ func Run(argv []string, files []uintptr) (int, error) {
 	stops := make(chan os.Signal, 4)
 	signal.Notify(stops, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP) // kept until the child is there
 	defer signal.Stop(stops)
-	child, err := syscall.ForkExec(argv[0], argv, &syscall.ProcAttr{Env: []string{}, Files: files})
+	child, err := syscall.ForkExec(argv[0], argv, &syscall.ProcAttr{Env: []string{}, Files: files}) //nolint:gosec // argv is the agent itself (agent.keepPod)
 	if err != nil {
 		return 0, err
 	}
