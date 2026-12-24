@@ -170,11 +170,10 @@ func takingPod(t *testing.T, id string, put func(n int64) int, logs func() []str
 // BEGIN proves that the pod has the bundle, also when its answer to the PUT was lost on the way. What
 // the proxy answers after that must not end a job whose command is running.
 func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
-	var puts, late atomic.Int64
-	var begunAt atomic.Int64 // when the log first showed BEGIN
+	var puts, late, begunReads atomic.Int64 // begunReads: log reads that showed BEGIN
 	res, _, dir, err := takingPod(t, "pod-begun", func(n int64) int {
 		puts.Store(n)
-		if begunAt.Load() != 0 {
+		if begunReads.Load() != 0 {
 			late.Add(1)
 			return http.StatusForbidden
 		}
@@ -184,9 +183,8 @@ func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
 		if puts.Load() == 0 {
 			return l
 		}
-		begunAt.CompareAndSwap(0, time.Now().UnixNano())
 		l = append(l, agent.MarkBegin+" "+zeroNonce)
-		if time.Since(time.Unix(0, begunAt.Load())) > time.Second {
+		if begunReads.Add(1) > 2 { // the pause between two reads is longer than the one before the next PUT
 			l = append(l, agent.MarkExit+" "+zeroNonce+" 0")
 		}
 		return l
