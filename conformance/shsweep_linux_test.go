@@ -94,7 +94,7 @@ func TestSH10_SweepTagVerifiedRuleWithOrphans(t *testing.T) {
 	e.writeReservations(t, resv1(live, os.Getpid(), false), resv1(orphan, os.Getpid(), true))
 
 	r := h.Run("sweep", "--dry-run")
-	for _, want := range []string{"swept slot " + expired + " (past its expiry)", "swept slot " + gone + " (job process gone)", "swept slot " + orphan + " (orphaned by a pre-attach discard)"} {
+	for _, want := range []string{"swept slot " + expired + " (past its expiry)", "swept slot " + gone + " (job process gone)", "swept slot " + orphan + " (orphaned: its delete was not confirmed)"} {
 		if !strings.Contains(r.Stdout, want+"\n") {
 			t.Fatalf("dry run lacks %q:\n%s\n%s", want, r.Stdout, r.Stderr)
 		}

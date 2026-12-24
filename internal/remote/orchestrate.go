@@ -179,11 +179,7 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 		j.Created = h.Created // the resource existed, and billed, since its create
 	}
 	j.adoptHandle(h)
-	j.Cleanup = append(j.Cleanup, func() {
-		tctx, c := context.WithTimeout(context.Background(), 10*time.Second)
-		defer c()
-		_ = j.Prov.Teardown(tctx, h.ID)
-	})
+	j.Cleanup = append(j.Cleanup, func() { j.removeAfterJob(h) })
 	j.Info("%s job %s on %s (%s) at %.12s", j.Spec.Pool, j.Spec.Job, h.ID, j.Spec.SizeKey, j.Spec.Sha)
 	history(j, "start", h.ID, nil)
 	sink := &hostSink{j: j, out: &counter{w: j.Stdout}, err: &counter{w: j.Stderr}}

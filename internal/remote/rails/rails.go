@@ -28,20 +28,8 @@ func init() {
 	remote.LiveReservations = LiveReservations
 	remote.OnLaunch = func(j *remote.Job) { _ = Ledger{Dir: j.RailsDir}.Launch(j.Spec.Name, j.Estimate) }
 	remote.OnBegin = func(j *remote.Job) { _ = Ledger{Dir: j.RailsDir}.Begin(j.Spec.Name) }
-	remote.OnEnd = func(j *remote.Job, outcome string) {
-		l := Ledger{Dir: j.RailsDir}
-		if j.Created.IsZero() { // nothing was created (a capacity fallback, a failed create): no cost
-			_ = l.End(j.Spec.Name, 0, j.Estimate, 0, outcome, false)
-			return
-		}
-		minutes := int(time.Since(j.Created).Minutes()) + 1 // billing starts at the create; rounded up
-		span := int(j.Spec.Expiry.Sub(j.Created).Minutes()) + 1
-		cost := j.Estimate
-		if minutes < span {
-			cost = config.Micros(int64(j.Estimate) * int64(minutes) / int64(span))
-		}
-		_ = l.End(j.Spec.Name, minutes, j.Estimate, cost, outcome, true)
-	}
+	remote.OnEnd = onEnd
+	remote.OnLeft = onLeft
 	remote.OnFailure = func(j *remote.Job) { _ = RecordFailure(j.RailsDir) }
 	remote.OnUnavailable = func(j *remote.Job, why string) { // RailsDir may be unset: compute it
 		acct, err := state.AccountDir(j.P.Eff)
@@ -55,17 +43,93 @@ func init() {
 	}
 }
 
+func onEnd(j *remote.Job, outcome string) {
+	l := Ledger{Dir: j.RailsDir}
+	if j.Created.IsZero() { // nothing was created (a capacity fallback, a failed create): no cost
+		_ = l.End(j.Spec.Name, 0, j.Estimate, 0, outcome, false)
+		return
+	}
+	endCreated(l, j.Spec.Name, j.Estimate, j.Created, j.Spec.Expiry, time.Now(), outcome)
+}
+
+// endCreated writes the end of a resource that was created and was gone at the time at: billing
+// runs from the create, in minutes rounded up, and costs that share of the estimate over the span
+// from the create to the expiry, never more than the estimate.
+func endCreated(l Ledger, name string, est config.Micros, created, expiry, at time.Time, outcome string) {
+	minutes := int(at.Sub(created).Minutes()) + 1
+	span := int(expiry.Sub(created).Minutes()) + 1
+	cost := est
+	if minutes < span {
+		cost = config.Micros(int64(est) * int64(minutes) / int64(span))
+	}
+	_ = l.End(name, minutes, est, cost, outcome, true)
+}
+
+// onLeft puts what the later end needs into the job's orphan reservation. When that cannot be
+// stored (no lock, a failed write, or a sweep already deleted the resource and dropped the
+// orphan), nobody else would write the end, so it is written now.
+func onLeft(j *remote.Job, outcome string) {
+	path := filepath.Join(j.RailsDir, "reservations.json")
+	stored := false
+	_ = withLock(j.RailsDir, func() error {
+		rs := readReservations(path)
+		for i := range rs {
+			if rs[i].Name == j.Spec.Name && rs[i].Orphan {
+				rs[i].Created, rs[i].Booked, rs[i].Outcome = j.Created.Unix(), int64(j.Estimate), outcome
+				err := writeReservations(path, rs)
+				stored = err == nil
+				return err
+			}
+		}
+		return nil
+	})
+	if !stored {
+		onEnd(j, outcome)
+	}
+}
+
+// rewrite stores after as dir's reservations and then writes the end of every resource left behind
+// that it drops: confirmed gone, or past its expiry, when it is booked as gone at the expiry and so
+// with the whole estimate. The end follows the write, so none is written twice. The caller holds
+// the launch lock.
+func rewrite(dir string, before, after []reservation) error {
+	if err := writeReservations(filepath.Join(dir, "reservations.json"), after); err != nil {
+		return err
+	}
+	kept := map[string]bool{}
+	for _, r := range after {
+		kept[r.Name] = true
+	}
+	for _, r := range before {
+		if !r.Orphan || r.Outcome == "" || kept[r.Name] { // an older bitc's orphan has no outcome
+			continue
+		}
+		expiry, at := time.Unix(r.Expiry, 0), time.Now()
+		if at.After(expiry) {
+			at = expiry
+		}
+		endCreated(Ledger{Dir: dir}, r.Name, config.Micros(r.Booked), time.Unix(r.Created, 0), expiry, at, r.Outcome)
+	}
+	return nil
+}
+
 type reservation struct {
 	Pid      int    `json:"pid"`
 	Start    uint64 `json:"start"`
 	Name     string `json:"name"`
 	Estimate int64  `json:"estimate"` // micro-dollars
 	Expiry   int64  `json:"expiry"`   // unix
-	// Orphan: the attempt's resource was discarded before attach and not confirmed gone (spec
-	// 8.3). It is tied to no process: it counts in the cap and max_live while its name is
-	// unlisted, is dropped when a teardown confirms the resource gone or at Expiry, and never
-	// shields a listed resource from the sweep or the next cap check.
+	// Orphan: the attempt's resource was not confirmed gone (spec 8.3). It is tied to no
+	// process: it counts in the cap and max_live while its name is unlisted, is dropped when a
+	// teardown confirms the resource gone or at Expiry, and never shields a listed resource from
+	// the sweep or the next cap check.
 	Orphan bool `json:"orphan,omitempty"`
+	// Set only for a resource left behind after its job, whose ledger end is written when the
+	// reservation is dropped: the create (unix), the job's estimate at the price of what was
+	// created (micro-dollars) and the end's exit field.
+	Created int64  `json:"created,omitempty"`
+	Booked  int64  `json:"booked,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // Check runs breaker, launch lock, cap and max_live (spec 8.3) and records a reservation; the
@@ -102,7 +166,13 @@ func Check(ctx context.Context, j *remote.Job) (func(), error) {
 		return nil, &provider.ErrUnavailable{Why: err.Error(), Local: true}
 	}
 	resvPath := filepath.Join(dir, "reservations.json")
-	resv := pruneReservations(readReservations(resvPath), time.Now())
+	all := readReservations(resvPath)
+	resv := pruneReservations(all, time.Now())
+	if len(resv) != len(all) { // stored now: an expired orphan's end is due even if this launch is refused
+		if err := rewrite(dir, all, resv); err != nil {
+			return nil, &provider.ErrTransient{Why: err.Error()}
+		}
+	}
 	est, err := j.Prov.Estimate(ctx, j.Spec)
 	if err != nil {
 		return nil, railError(err)
@@ -115,10 +185,14 @@ func Check(ctx context.Context, j *remote.Job) (func(), error) {
 	if j.P.Eff.Compat != nil && j.P.Eff.Compat.NamePrefix != "" {
 		in.compatPfx = j.P.Eff.Compat.NamePrefix
 	}
-	if err := checkCap(ctx, &in); err != nil {
-		return nil, err
+	capErr := checkCap(ctx, &in)
+	// What the cap check tore down just now is gone, also when this launch is refused.
+	if left := dropOrphans(resv, in.tornOrphans); len(in.tornOrphans) > 0 && rewrite(dir, resv, left) == nil {
+		resv = left
 	}
-	resv = dropOrphans(resv, in.tornOrphans) // torn down by the cap check just now
+	if capErr != nil {
+		return nil, capErr
+	}
 	j.Estimate, j.RailsDir = est, dir
 	self, _ := proc.ReadStat(os.Getpid())
 	me := reservation{Pid: os.Getpid(), Start: self.Start, Name: j.Spec.Name, Estimate: int64(est), Expiry: j.Spec.Expiry.Unix()}
@@ -252,7 +326,7 @@ func PruneReservationsIn(dir string, dry bool) []string {
 		if dry {
 			return nil
 		}
-		return writeReservations(path, kept)
+		return rewrite(dir, all, kept)
 	}
 	if _, err := os.Stat(path); err != nil {
 		return nil
@@ -297,7 +371,8 @@ func OrphanNames(dir string) map[string]bool {
 func DropOrphan(dir, name string) {
 	path := filepath.Join(dir, "reservations.json")
 	_ = withLockFor(dir, 5*time.Second, func() error {
-		return writeReservations(path, dropOrphans(readReservations(path), []string{name}))
+		all := readReservations(path)
+		return rewrite(dir, all, dropOrphans(all, []string{name}))
 	})
 }
 

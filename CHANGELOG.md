@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The delete of a remote resource after its job is now checked. A refused delete is tried again after 2,
+  5, 10, 20 and 30 s, and an accepted one is confirmed against the provider's list (not on `ssh`, whose
+  slots stay). When the resource is still not confirmed gone, bitc says on stderr, under `BITC_LOG=quiet`
+  too, that it may go on costing money and until when at most, and keeps its reservation so that
+  `bitc sweep` or the next launch deletes it at once. A command that passed then ends 69 instead of 0.
+  The ledger's `end` line is written when the resource is confirmed gone or its expiry passes. The
+  sweep's line for such a resource now reads `orphaned: its delete was not confirmed`.
 - With `transport = { kind = "upload" }` on RunPod, one 404 answer to the code upload no longer ends the
   job with exit 75 before its command runs. Right after the start bitc takes a 404 to mean that the proxy
   does not know the pod yet, says so once, and sends again until the start timeout or 10 minutes after the

@@ -89,7 +89,7 @@ func TestSP14_SweepTable(t *testing.T) {
 	e.writeReservations(t, resv1(live, os.Getpid(), false), resv1(orphan, os.Getpid(), true))
 
 	r := h.Run("sweep", "--dry-run")
-	for _, want := range []string{"swept sprite " + expired + " (past its expiry)", "swept sprite " + gone + " (job process gone)", "swept sprite " + orphan + " (orphaned by a pre-attach discard)"} {
+	for _, want := range []string{"swept sprite " + expired + " (past its expiry)", "swept sprite " + gone + " (job process gone)", "swept sprite " + orphan + " (orphaned: its delete was not confirmed)"} {
 		if !strings.Contains(r.Stdout, want+"\n") {
 			t.Fatalf("dry run lacks %q:\n%s", want, r.Stdout)
 		}

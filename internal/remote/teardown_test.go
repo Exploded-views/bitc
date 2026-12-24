@@ -27,6 +27,7 @@ type leftStub struct {
 	fixed     bool
 	refuse    int  // deletes refused before one is accepted; -1 refuses all
 	echoKey   bool // the refusal repeats a job secret
+	noOrphan  bool // the rails set no Orphan func
 	launchErr error
 	watch     func() (provider.Result, error) // nil: the command ran and ended with scriptProvider.exit
 	onDelete  func(n int)
@@ -144,7 +145,9 @@ func walkLeft(t *testing.T, ctx context.Context, stub *leftStub, level string) *
 	Preflight = func(context.Context, *Job) error { return nil }
 	Transport = func(context.Context, *Job) (func(), error) { return func() {}, nil }
 	Rails = func(_ context.Context, jj *Job) (func(), error) {
-		jj.Orphan = func() { r.orphans++ }
+		if !stub.noOrphan {
+			jj.Orphan = func() { r.orphans++ }
+		}
 		return func() {}, nil
 	}
 	OnEnd = func(_ *Job, outcome string) { r.ends = append(r.ends, outcome) }
@@ -454,6 +457,56 @@ func TestSignalDuringTheWaitsStartsNothingAndTheDeleteGoesOn(t *testing.T) {
 	assertGone(t, r, 0)
 	if n := sigRegs.Load(); n != 0 {
 		t.Errorf("%d signal registrations left", n)
+	}
+}
+
+func TestInterruptedJobThatLeavesTheResourceKeepsItsCode(t *testing.T) {
+	stub := &leftStub{refuse: -1, watch: func() (provider.Result, error) {
+		got := make(chan os.Signal, 1)
+		signal.Notify(got, syscall.SIGINT)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-got:
+		case <-time.After(5 * time.Second):
+			t.Error("the signal did not arrive")
+		}
+		signal.Stop(got) // returns once the signal reached every registration
+		return provider.Result{Began: true}, context.Canceled
+	}}
+	r := walkLeft(t, context.Background(), stub, "info")
+	assertLeft(t, stub, r)
+	if r.oc.Code != 130 || r.oc.Result.Outcome != "interrupted" {
+		t.Errorf("code %d outcome %q, want 130 interrupted", r.oc.Code, r.oc.Result.Outcome)
+	}
+}
+
+func TestRepoSetupFailureThatLeavesTheResourceStays69(t *testing.T) {
+	stub := &leftStub{refuse: -1, watch: func() (provider.Result, error) {
+		return provider.Result{}, &provider.ErrSetup{Step: "deps", Class: "repo", Line: "no such script"}
+	}}
+	r := walkLeft(t, context.Background(), stub, "info")
+	assertLeft(t, stub, r)
+	if r.oc.Code != 69 || !strings.Contains(r.oc.Result.Reason, "setup step deps failed") {
+		t.Errorf("code %d reason %q, want the setup step's 69", r.oc.Code, r.oc.Result.Reason)
+	}
+}
+
+func TestNoLedgerEndIsWrittenByTheWalkForAResourceLeftBehind(t *testing.T) {
+	stub := &leftStub{refuse: -1}
+	r := walkLeft(t, context.Background(), stub, "info")
+	if len(r.ends) != 0 {
+		t.Fatalf("ends %v, want none: the end waits until the resource is gone", r.ends)
+	}
+}
+
+// With no orphan reservation nobody would write the end later.
+func TestWithoutAnOrphanTheEndIsWrittenAtOnce(t *testing.T) {
+	stub := &leftStub{refuse: -1, noOrphan: true}
+	r := walkLeft(t, context.Background(), stub, "info")
+	if !slices.Equal(r.ends, []string{"0"}) || r.oc.Code != 69 || len(loudLines(r.stderr)) != 1 {
+		t.Fatalf("ends %v code %d stderr %q, want one end, 69 and the loud line", r.ends, r.oc.Code, r.stderr)
 	}
 }
 

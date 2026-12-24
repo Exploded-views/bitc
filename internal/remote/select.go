@@ -228,8 +228,15 @@ func Walk(ctx context.Context, inv run.Invocation, p *run.Prepared, typ string, 
 	if interrupted && j.reapUnconfirmed && j.Orphan != nil {
 		j.Orphan()
 	}
-	if OnEnd != nil {
-		OnEnd(j, endOutcome(code, began, created, interrupted, err))
+	// A resource left behind still bills, so its end waits until it is confirmed gone. Without an
+	// orphan reservation nobody would write it later, so then it is written now.
+	switch outcome := endOutcome(code, began, created, interrupted, err); {
+	case j.left && j.Orphan != nil:
+		if OnLeft != nil {
+			OnLeft(j, outcome)
+		}
+	case OnEnd != nil:
+		OnEnd(j, outcome)
 	}
 	if interrupted {
 		c := 128 + int(intr.Sig)
@@ -246,6 +253,11 @@ func Walk(ctx context.Context, inv run.Invocation, p *run.Prepared, typ string, 
 		OnFailure(j)
 	}
 	switch {
+	case err == nil && code == 0 && j.left: // 69, never 75: the command ran, so it must not be run again
+		e := exit.Unavailablef("%s: %s: the command passed (do not run it again), but resource %s is left behind", typ, p.Pool.Name, j.Handle.ID)
+		fmt.Fprintln(stderr, e.Line)
+		return run.Outcome{Code: e.Code, Result: run.Result{Origin: "bitc", Outcome: e.Outcome, ExitCode: e.Code,
+			Reason: e.Reason, Pool: p.Pool.Name, Provider: typ, Job: p.Job}}, true, e
 	case err == nil:
 		origin, outcome := "command", "ok"
 		if code != 0 {

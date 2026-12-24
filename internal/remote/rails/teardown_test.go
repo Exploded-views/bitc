@@ -10,8 +10,10 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ type podStub struct {
 	refuse  int // deletes refused before one is accepted; -1 refuses all
 	exit    int
 	age     time.Duration // how long before Launch returned the pod began to bill
+	watch   func(out provider.Sink) (provider.Result, error)
 	deletes int
 	alive   bool
 	key     []byte
@@ -50,6 +53,9 @@ func (s *podStub) Launch(_ context.Context, j *provider.JobSpec) (provider.Handl
 }
 
 func (s *podStub) Watch(_ context.Context, _ provider.Handle, out provider.Sink) (provider.Result, error) {
+	if s.watch != nil {
+		return s.watch(out)
+	}
 	out.Phase(provider.Begun, "")
 	return provider.Result{Exit: s.exit, Began: true}, nil
 }
@@ -315,6 +321,67 @@ func TestExpiredOrphanDroppedByTheNextCheckIsEndedToo(t *testing.T) {
 	if end := e.assertOneEnd(t); end.CostUSD != 0.38 {
 		t.Fatalf("end %+v, want the whole estimate", end)
 	}
+}
+
+// The end a sweep writes later says what the job did, not what bitc exited with.
+func TestSweptOrphanEndCarriesTheJobsExitWord(t *testing.T) {
+	for _, c := range []struct {
+		exit  string
+		code  int
+		watch func(out provider.Sink) (provider.Result, error)
+	}{
+		{"0", 69, nil},
+		{"75", 75, func(out provider.Sink) (provider.Result, error) {
+			out.Phase(provider.Begun, "")
+			return provider.Result{Began: true}, errors.New("the pod was lost")
+		}},
+		{"69", 69, func(provider.Sink) (provider.Result, error) {
+			return provider.Result{}, &provider.ErrSetup{Step: "deps", Class: "repo", Line: "no such script"}
+		}},
+		{"interrupted", 130, func(out provider.Sink) (provider.Result, error) {
+			out.Phase(provider.Begun, "")
+			got := make(chan os.Signal, 1)
+			signal.Notify(got, syscall.SIGINT)
+			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-got:
+			case <-time.After(5 * time.Second):
+				t.Error("the signal did not arrive")
+			}
+			signal.Stop(got) // returns once the signal reached every registration
+			return provider.Result{Began: true}, context.Canceled
+		}},
+	} {
+		e, oc := runLeft(t, &podStub{refuse: -1, watch: c.watch})
+		if oc.Code != c.code {
+			t.Errorf("%s: code %d, want %d", c.exit, oc.Code, c.code)
+		}
+		e.assertLeftOpen(t)
+		e.stub.refuse = 0
+		e.sweep(t, false)
+		if end := e.assertOneEnd(t); end.Exit != c.exit {
+			t.Errorf("end exit %q, want %q", end.Exit, c.exit)
+		}
+	}
+}
+
+// The cap check deletes the orphan first; that the launch is then refused changes nothing.
+func TestCapCheckThatRefusesStillEndsTheOrphanItDeleted(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1})
+	e.assertLeftOpen(t)
+	e.stub.refuse = 0
+	e.core.MaxLive = 0
+	var errb bytes.Buffer
+	j := &remote.Job{Type: "left-rails", P: &run.Prepared{Eff: e.eff}, Core: e.core, Prov: e.stub, Stderr: &errb,
+		Spec: &provider.JobSpec{Name: "bitc-next", Expiry: time.Now().Add(time.Hour)}}
+	within(t, func() {
+		if _, err := Check(context.Background(), j); err == nil {
+			t.Error("want a refusal at max_live 0")
+		}
+	})
+	e.assertOneEnd(t)
 }
 
 // A reservation an older bitc wrote holds nothing an end could be made of: it is dropped, and

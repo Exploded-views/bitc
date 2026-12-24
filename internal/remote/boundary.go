@@ -3,8 +3,10 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Exploded-views/bitc/internal/config"
@@ -45,6 +47,63 @@ func (j *Job) boundary() provider.Boundary {
 
 // teardownWaits are the growing waits between the tries to delete a job's resource.
 var teardownWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+// removeAfterJob deletes the job's resource and makes sure it is gone (spec 8.3): a delete that was
+// refused, or not confirmed, is tried again after each of teardownWaits. When the resource is still
+// not confirmed gone after the last one, j.left is set, the reservation is kept as an orphan for the
+// sweep, and one line, printed under BITC_LOG=quiet too, says that it may go on costing money.
+func (j *Job) removeAfterJob(h provider.Handle) {
+	for try := 0; ; try++ {
+		err := j.deleteAndLook(h.ID)
+		if err == nil {
+			return
+		}
+		why := strings.ReplaceAll(j.Red.String(err.Error()), "\n", " ")
+		if try == len(teardownWaits) {
+			j.Note("%s: not deleted: %s", h.ID, why)
+			break
+		}
+		j.Note("%s: not deleted: %s; trying again in %s", h.ID, why, teardownWaits[try])
+		time.Sleep(j.P.Eff.Scale(teardownWaits[try]))
+	}
+	j.left = true
+	if j.Orphan != nil {
+		j.Orphan()
+	}
+	name := h.Name
+	if name == "" {
+		name = j.Spec.Name
+	}
+	j.Note("%s (%s) is NOT confirmed deleted and may go on costing money, until %s at most; delete it with `bitc sweep`",
+		h.ID, name, j.Spec.Expiry.UTC().Format("2006-01-02 15:04 UTC"))
+}
+
+// deleteAndLook is one try: the delete and, when it was accepted, a look whether the resource is
+// still listed, because an accepted delete can leave it there. A list that cannot be read proves
+// nothing. A fixed host has no such look: its resource is slots of a machine that stays. The
+// contexts are not the job's, so a cancelled job deletes its resource too.
+func (j *Job) deleteAndLook(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := j.Prov.Teardown(ctx, id); err != nil {
+		return err
+	}
+	if j.Prov.Info().Caps.Fixed {
+		return nil
+	}
+	lctx, lcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer lcancel()
+	list, err := j.Prov.List(lctx, []string{j.Core.NamePrefix + "-"})
+	if err != nil {
+		return fmt.Errorf("the delete was accepted, but the list cannot be read: %w", err)
+	}
+	for _, r := range list {
+		if r.ID == id && r.State != "gone" {
+			return errors.New("the delete was accepted, but it is still listed")
+		}
+	}
+	return nil
+}
 
 // tearDownByID tears the resource down (10 s bound); true when it is confirmed gone.
 func (j *Job) tearDownByID(id string) bool {

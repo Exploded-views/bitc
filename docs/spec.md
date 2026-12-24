@@ -178,12 +178,13 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 | command's own (`128+N` if killed by signal N) | the command ran, locally or remotely | treat as the real result |
 | 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; uncreatable detached log | fix the call |
 | 66 `EX_NOINPUT` | `wait`/`logs`/`cancel`: no such job | check the name |
-| 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; a container pool's runtime CLI is not on PATH, or docker failed before the container existed (6.4); no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
+| 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; a container pool's runtime CLI is not on PATH, or docker failed before the container existed (6.4); no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); a remote job's command passed but its resource is not confirmed deleted (8.3); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
 | 75 `EX_TEMPFAIL` | starved; hook exited 75; remote infrastructure failure after start; no provider left after a transient failure | wait and retry |
 | 78 `EX_CONFIG` | invalid config file; host-only key in a repo file; `min_version` unmet; insecure, NFS (on Linux also CIFS, SMB2, SMB, 9p, AFS and any FUSE mount, local FUSE included; on macOS also smbfs, afpfs, webdav and any non-local mount) or newer-schema state or accounting dirs; a pool's `memory`, a built-in `[providers.*]` table (`ssh`, `runpod`, `sprites`) in the macOS build, or a plugin table there without `[host] experimental_remote` | fix config |
 | 124 | `wait`: job still running; or a local run ended by its time limit (`pools.<p>.timeout`, `run --timeout`, 6.4) | `wait`: call it again; a run: the command took too long, raise the limit or fix the command |
 
-A remote problem surfaces only as local fallback, 69 or 75 (8.2). An internal error or panic
+A remote problem surfaces only as local fallback, 69 or 75 (8.2), and a resource left behind after
+a passed command as 69 (8.3). An internal error or panic
 (top-level `recover` in `main` and the supervisor) prints `bitc: internal error: <msg>`, releases
 everything and exits 69, never Go's 2 and never 75: a bug that fails every time must not loop a
 retrying agent forever. 75 means only a genuine wait-and-retry (starved, lost, provider transient).
@@ -211,6 +212,9 @@ stderr lines (stdout belongs to the command):
 | `bitc: <provider>: <pool>: not eligible for remote: <why>` | the job is ineligible for the provider and the next provider is not `local` (a remote provider, or none in a remote-only pool); 69 at the walk's last provider (8.2) |
 | `bitc: <provider>: <pool> job <job> on <resource> (<size>) at <sha12>` | remote launch |
 | `bitc: <provider>: the log stream missed the end of the job; the rest of its output follows` | `Output` completed a stream (V4) |
+| `bitc: <provider>: <id>: not deleted: <why>; trying again in <wait>` | a delete after the job was refused or not confirmed (8.3); the last try's line ends at `<why>` |
+| ``bitc: <provider>: <id> (<name>) is NOT confirmed deleted and may go on costing money, until <expiry> at most; delete it with `bitc sweep` `` | no try after the job confirmed the resource gone (8.3); printed under `BITC_LOG=quiet` too |
+| `bitc: <provider>: <pool>: the command passed (do not run it again), but resource <id> is left behind` | the 69 after that line when the command passed (8.3) |
 | `pod: <line>` | remote setup output (marker lines stripped) |
 | `bitc: <pool>: refused: <reason>` | 64 from a refuse rule or hook |
 | `bitc: <message>` | every other note, warning or error |
@@ -782,10 +786,25 @@ launch iff committed ≤ daily_usd  and  |L| + |reservations not in L| < max_liv
 Day = UTC. A reservation (`{pid, start, name, estimate, expiry}`) is added under the lock before
 the create and kept until the job's ledger `end`; it counts only while its resource is unlisted,
 so a running job is counted once. Dead pids' and expired reservations are pruned. Each attempt
-(8.2 rule 3) has its own reservation. For an attempt whose resource was discarded before attach
-and not confirmed gone, the reservation is kept as an **orphan** (`orphan: true`, tied to no pid)
-until a later teardown confirms the resource gone or its `E` passes; it counts like any
-reservation while its name is unlisted. **An orphan never shields a resource:** the sweep and the
+(8.2 rule 3) has its own reservation. For a resource that is not confirmed gone, discarded before
+attach or left after its job, the reservation is kept as an **orphan** (`orphan: true`, tied to no
+pid) until a later teardown confirms the resource gone or its `E` passes; it counts like any
+reservation while its name is unlisted.
+
+**Delete after the job.** The delete that ends a job is checked. A refused delete is tried again
+after 2, 5, 10, 20 and 30 s (six tries), each with its own 10 s bound and none tied to the job's
+context, so a cancelled job deletes its resource too. After an accepted delete bitc lists its own
+name prefix once: an entry with that id in a state other than `gone`, or a list that cannot be
+read, counts as not deleted and the delete is tried again. A fixed-capacity provider (`ssh`) has no
+such look: an accepted delete ends it. Every refusal is one line. A signal during the waits is
+absorbed and starts nothing. When the last try fails too, the reservation becomes an orphan, one
+line says that the resource may go on costing money until its `E` at most (under `BITC_LOG=quiet`
+too), and a command that passed ends 69, never 75, because it ran; every other exit code stays.
+No ledger `end` is written then. The orphan reservation holds the job's estimate, the time of the
+create and the job's outcome, and whoever drops it writes the `end`: the sweep or a cap check that
+deletes the resource (cost from the create to that moment), or the pruning at `E` (the whole
+estimate). An orphan written by an earlier version holds none of this and is dropped without an
+`end`. **An orphan never shields a resource:** the sweep and the
 cap check of any later launch for that provider (under `launch.lock`) tear down at once every
 listed resource whose owner tag verifies and whose only reservation on this host is an orphan,
 and drop the orphan on a confirmed teardown. Own resources
@@ -793,7 +812,8 @@ past `E` whose owner tag verifies are torn down during the check and not counted
 → fallback note `daily cap $<daily_usd>: spent $<s> + committed $<c> + this job $<j>` (two
 decimals; K7's pinned cases and figures are ported as tests); at `max_live` → `<n> live of
 max_live <m>`. Ledger lines: `launch`, `begin`, `end {minutes, est_usd, exit|"fallback"|
-"interrupted"}`, one `launch` and one `end` per attempt name (a resource discarded before attach
+"interrupted"}`, one `launch` and one `end` per attempt name (for a resource left after its job
+the `end` comes when it is confirmed gone; a resource discarded before attach
 ends `fallback` with `created: true`, and its minutes count in `ledger_today`). **A create that
 left nothing is retried once (unchanged; the wait before the retry ends at once on a signal).
 Under an effective `attach`, a pre-attach discard is retried once, only after the discarded
@@ -808,15 +828,16 @@ a later signal is absorbed and the exit code stays 128+the first signal.
   while `failures` records fall within `window` or a pause is ahead (`<provider> is paused: ...`);
   pre-launch capacity errors never count, nor does a create that left nothing.
 - **Local fallback and the 75 contract:** 8.2 and 4.
-- **Cleanup on interrupt** (idempotent, every exit path and signal, in order): tear down (10s
-  bound); reap by name if a create was interrupted; remove the artifact staging dir; ledger `end`;
-  drop the reservation; release the launch lock; hand ref deletion to a detached process; remove
+- **Cleanup on interrupt** (idempotent, every exit path and signal, in order): tear down (checked
+  and tried again as above, 10s bound per call); reap by name if a create was interrupted; remove
+  the artifact staging dir; ledger `end`; drop the reservation (for a resource not confirmed gone:
+  keep it as an orphan, and no `end` yet); release the launch lock; hand ref deletion to a detached process; remove
   temp files; signal → `128+N`.
 - **Leak control**, three layers: agent self-delete at `D + 10m`; host cleanup; `bitc sweep`. The
   sweep tears down `name_prefix` resources past `E` whose `Owner` tag equals
   `HMAC(install_secret, name)` (or that have a ledger `launch` line), and, at once and whatever
   their `E`, resources whose only reservation is an orphan and whose tag verifies (printing
-  `swept <type> <name> (orphaned by a pre-attach discard)`); it deletes own refs older than 3h, and
+  `swept <type> <name> (orphaned: its delete was not confirmed)`); it deletes own refs older than 3h, and
   prunes dead reservations (an orphan is pruned only at its `E`). `--foreign` also tears down, after listing them, other
   installs' `name_prefix` resources past `E` (a lost install secret, another host). Without
   it they stay counted and `status` and `doctor --remote` name them. A stopped resource (self-delete
