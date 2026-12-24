@@ -280,20 +280,24 @@ func TestWatchSendsNothingToAPodWhoseSetupFailed(t *testing.T) {
 }
 
 // A log stream that stays open and says nothing must not hold the next try up until the next status read.
+// The stream is read between the second try and the third: the pause there is longer than the one between two log reads.
 func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	const id = "pod-quiet"
-	var puts, reads, readsAtFirst, between atomic.Int64
+	var puts, reads, logs, readsAtSecond, logsAtSecond, between, logsBetween atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut:
-			if puts.Add(1) == 1 {
-				readsAtFirst.Store(reads.Load())
+			if n := puts.Add(1); n < 3 {
+				readsAtSecond.Store(reads.Load())
+				logsAtSecond.Store(logs.Load())
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			between.Store(reads.Load() - readsAtFirst.Load())
+			between.Store(reads.Load() - readsAtSecond.Load())
+			logsBetween.Store(logs.Load() - logsAtSecond.Load())
 			w.WriteHeader(http.StatusForbidden) // ends Watch
 		case strings.HasSuffix(r.URL.Path, "/logs"):
+			logs.Add(1)
 			sse(w, booted(0)...)
 			if puts.Load() > 0 {
 				w.(http.Flusher).Flush()
@@ -308,15 +312,15 @@ func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	p := codeProvider(&codeServer{srv: srv})
-	p.scale = func(d time.Duration) time.Duration { return d / 5 } // a try after 0.2 s, a status read every 3 s
+	p.scale = func(d time.Duration) time.Duration { return d / 5 } // tries after 0.2 s and 0.4 s, a status read every 3 s
 	watchJobK(id, 20*time.Second)
 	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
 	codeUpload(t, id, []byte("bundle bytes"))
 	_, err := p.Watch(context.Background(), provider.Handle{ID: id, ResultsURL: srv.URL + "/"}, &recSink{})
-	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || puts.Load() != 2 {
-		t.Fatalf("Watch: %v after %d PUTs, want the 403 of the second", err, puts.Load())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || puts.Load() != 3 {
+		t.Fatalf("Watch: %v after %d PUTs, want the 403 of the third", err, puts.Load())
 	}
-	if between.Load() != 0 {
-		t.Errorf("%d status reads between the two tries, want none", between.Load())
+	if between.Load() != 0 || logsBetween.Load() == 0 {
+		t.Errorf("%d status reads and %d log reads between the last two tries, want none and at least one", between.Load(), logsBetween.Load())
 	}
 }
