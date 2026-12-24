@@ -201,7 +201,7 @@ func handle(r req, line []byte) {
 		_ = appendTo("hanging.log", r.Method) // the handshake a test waits on: this call is in flight
 		hang()
 	}
-	for _, f := range strings.Split(str("fault"), ",") {
+	for _, f := range strings.Split(str("fault")+","+os.Getenv("STUB_HELLO_FAULT"), ",") { // the config is not here yet at hello
 		if ms, ok := strings.CutPrefix(f, "slow:"+r.Method+"="); ok {
 			var n int
 			_, _ = fmt.Sscan(ms, &n)

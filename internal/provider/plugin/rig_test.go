@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "__host" {
 		os.Exit(hostMain(os.Args[2:]))
 	}
+	widenRegistered()
 	dir, err := os.MkdirTemp("", "plugin-stub-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -79,7 +81,7 @@ func fault(f string) rigOpt      { return raw("fault", f) }
 
 // fire shortens the named bound (a method, "launch", "reap", "namecheck", "watch", "hello") to d:
 // the one bound the test means to fire, because the stub never answers in time (a hang or a slow
-// fault). Every other bound stays real.
+// fault). Every other bound stays as rigBounds has it.
 func fire(name string, d time.Duration) rigOpt {
 	return func(r *rig) {
 		if r.fire == nil {
@@ -87,6 +89,30 @@ func fire(name string, d time.Duration) rigOpt {
 		}
 		r.fire[name] = d
 	}
+}
+
+// rigBounds is fire with room for a slow start: a start re-executes the test binary and then the
+// stub, which on a loaded host can take longer than the real 5 s, so hello (which also bounds
+// configure, the other half of a start) is a minute unless the test means to fire it.
+func rigBounds(fire map[string]time.Duration) map[string]time.Duration {
+	b := map[string]time.Duration{"hello": time.Minute}
+	maps.Copy(b, fire)
+	return b
+}
+
+// widenRegistered gives the adapters that config check builds through the registered factory the
+// same bounds.
+func widenRegistered() {
+	f, _ := provider.Lookup("stub", &config.Provider{Plugin: &config.PluginPin{}})
+	newPlugin := f.New
+	f.New = func(core *config.Provider, eff *config.Effective) (provider.Provider, error) {
+		p, err := newPlugin(core, eff)
+		if pp, ok := p.(*Provider); ok && err == nil {
+			pp.bounds = rigBounds(nil)
+		}
+		return p, err
+	}
+	provider.RegisterPlugin(f)
 }
 
 func newRig(t *testing.T, opts ...rigOpt) *rig {
@@ -110,8 +136,8 @@ func newRig(t *testing.T, opts ...rigOpt) *rig {
 		Sizes:    map[string]config.Micros{"cpu8": 600_000},
 		SizesRaw: map[string]any{"cpu8": map[string]any{"usd_per_hour": 0.6}},
 		Raw:      map[string]any{"region": "eu"}}
-	// TimeScale 1: every bound is the real one, so none fires because a loaded runner was slow;
-	// a test that means a bound to fire shortens that one by name (fire).
+	// TimeScale 1: every bound but hello (rigBounds) is the real one, so none fires because a loaded
+	// runner was slow; a test that means a bound to fire shortens that one by name (fire).
 	r.eff = &config.Effective{Host: config.Host{StateDir: r.state}, Test: &config.Test{AccountingDir: r.acct, TimeScale: 1}}
 	for _, o := range opts {
 		o(r)
@@ -120,7 +146,7 @@ func newRig(t *testing.T, opts ...rigOpt) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.p.bounds = r.fire
+	r.p.bounds = rigBounds(r.fire)
 	t.Cleanup(func() { r.p.Close() })
 	return r
 }
