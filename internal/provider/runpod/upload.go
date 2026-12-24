@@ -128,6 +128,7 @@ type sending struct {
 	cut   bool          // the last try was cut off by until
 	from  time.Time     // when the first try was due
 	tries int
+	full  bool // the pod answered 409
 }
 
 // newSending is the bundle's first try at now, with startBy the start timeout.
@@ -166,6 +167,7 @@ func (p *Provider) tryCode(ctx context.Context, h provider.Handle, s *sending, b
 	case ctx.Err() != nil:
 		return false, ctx.Err()
 	case err == nil && (code == http.StatusNoContent || code == http.StatusConflict):
+		s.full = code == http.StatusConflict
 		return true, nil
 	case err == nil && !retryCode(code):
 		return false, fmt.Errorf("the pod answered HTTP %d", code)
