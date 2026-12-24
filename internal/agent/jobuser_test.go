@@ -93,6 +93,34 @@ func TestJobID_FixedNumberWhenItCannotBeKept(t *testing.T) {
 	}
 }
 
+// The image's file need not end with a line break: the job user's line must still stand by itself, or the
+// second call would not find it and would draw another number.
+func TestJobID_ReadBackAfterALastLineWithoutABreak(t *testing.T) {
+	p := passwdFile(t, strings.TrimSuffix(rootLine, "\n"))
+	if id, err := jobID(p, "/home/bitcjob", draws(t, 31234)); err != nil || id != 31234 {
+		t.Fatalf("first = %d, %v", id, err)
+	}
+	if id, err := jobID(p, "/home/bitcjob", draws(t)); err != nil || id != 31234 {
+		t.Fatalf("second = %d, %v", id, err)
+	}
+	if b, _ := os.ReadFile(p); !strings.HasPrefix(string(b), rootLine) {
+		t.Fatalf("root's line changed: %q", b)
+	}
+}
+
+func TestJobID_FixedNumberWhenTheFileIsReadOnly(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only file")
+	}
+	p := passwdFile(t, rootLine)
+	if err := os.Chmod(p, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := jobID(p, "/home/bitcjob", draws(t, 31234)); err != nil || id != 10001 {
+		t.Fatalf("id = %d, %v; want 10001", id, err)
+	}
+}
+
 func TestDrawJobID_InRangeAndNotAlwaysTheSame(t *testing.T) {
 	seen := map[int]bool{}
 	for range 1000 {
