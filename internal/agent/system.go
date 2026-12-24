@@ -71,7 +71,7 @@ const (
 	maxJobID   = 59999
 )
 
-func drawJobID() int { return minJobID + rand.IntN(maxJobID-minJobID+1) }
+func drawJobID() int { return minJobID + rand.IntN(maxJobID-minJobID+1) } //nolint:gosec // G404: the number spreads pods over a limit; it is no secret
 
 // jobID gives the job user's number. Provisioning and the attach both ask, so the first call draws
 // it and keeps it in the passwd file at path, and later calls read it there. That file comes with
