@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
   setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
+- Processes that end on a pod after their parent is gone no longer stay in the process table until the pod
+  is deleted. A test that waits for such a process to disappear works there now as on any other machine.
 
 ## [0.1.8] - 2026-12-21
 

@@ -951,7 +951,9 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
 2. **Boot (root), before any package, tool or repo code:** bind the results listener on the
    provider's port and hold it for the container's life; set `oom_score_adj` to -1000; move the
    spec (`BITC_SPEC`) and secrets from PID 1's env through a pipe and re-exec (same PID, empty env,
-   spec on fd 3, listener on fd 4); print `__BITC_BOOT__ <M>`. **Exec delivery** (providers whose
+   spec on fd 3, listener on fd 4). If that is process 1, it starts the agent as its only child, which
+   gets both descriptors, and does nothing more than collect every process that ends, pass TERM, INT and
+   HUP on to the agent, and end with the agent's exit code. The agent prints `__BITC_BOOT__ <M>`. **Exec delivery** (providers whose
    channel is an exec session, not a container environment) boots with `bitc __agent --boot-stdin`
    instead: one payload on stdin, an 8-byte big-endian length then that many JSON bytes (`spec`,
    `deadline`, `deploy_key`, optional `results_root`; at most 8 MiB). EOF before the declared length,
