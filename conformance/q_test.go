@@ -122,3 +122,43 @@ func readCfg(t *testing.T, h *harness.H) string {
 	}
 	return s
 }
+
+// A pool with no local provider never runs here because the caller says so: --local and
+// BITC_PROVIDER=local are 64 before anything is created, also when the repo file took local away.
+func TestQ7_ForcedLocalOnARemoteOnlyPoolIs64(t *testing.T) {
+	h := harness.New(t)
+	wt := remoteOnlyRepo(t, h, "run", "")
+	const include = ", or use a pool whose providers include local\n"
+	flagLine := "bitc: --local: pool heavy runs only on fake; run it without --local" + include
+	envLine := "bitc: BITC_PROVIDER=local: pool heavy runs only on fake; unset BITC_PROVIDER" + include
+	refused := func(what string, env []string, want string, args ...string) {
+		t.Helper()
+		r := h.RunWith(env, append(args, "heavy", "--", "sh", "-c", "echo ran > "+filepath.Join(wt, "ran-here"))...)
+		if r.Code != 64 || r.Stdout != "" || r.Stderr != want {
+			t.Errorf("%s: want 64 and %q: %+v", what, want, r)
+		}
+		if _, err := os.Stat(filepath.Join(wt, "ran-here")); err == nil {
+			t.Fatalf("%s: a remote-only pool ran the job on this host", what)
+		}
+	}
+	refused("--local", nil, flagLine, "run", "--local")
+	refused("BITC_PROVIDER", []string{"BITC_PROVIDER=local"}, envLine, "run")
+	refused("--local --detach", nil, flagLine, "run", "--local", "--detach")
+	refused("BITC_PROVIDER, --detach", []string{"BITC_PROVIDER=local"}, envLine, "run", "--detach")
+	if r := h.Run("run", "heavy", "--", "echo", "remote"); r.Code != 0 || r.Stdout != "remote\n" || !strings.Contains(r.Stderr, "bitc: fake: heavy job ") {
+		t.Fatalf("without either the job goes remote: %+v", r)
+	}
+
+	h2 := harness.New(t)
+	wt = fakeRepo(t, h2, "run", "")
+	repo := filepath.Join(wt, ".bitc.toml")
+	b, err := os.ReadFile(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(repo, append(b, "[pools.heavy]\nproviders_exclude = [\"local\"]\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h = h2
+	refused("local excluded by the repo", nil, flagLine, "run", "--local")
+}

@@ -79,7 +79,8 @@ bitc run [--detach] [--name N] [--log PATH] [--wait DUR] [--timeout DUR] [--unit
 - `--wait` may only shorten the pool's wait. `--timeout` may only shorten the pool's `timeout`,
   or sets one where the pool has none; a longer value is not an error, the pool's wins (zero or a
   malformed value: 64). `--timeout` limits a local run only (6.4): a run that goes to a remote
-  provider ignores it (the limit there is `remote_limits.timeout`, 8.2). `--local` forces `local`.
+  provider ignores it (the limit there is `remote_limits.timeout`, 8.2). `--local` (or
+  `BITC_PROVIDER=local`) forces `local`, which the pool's effective list must include (else 64).
   `--provider P`: P must be a remote provider in the pool's effective list (else 64); the list
   becomes `[P]` plus `local` if listed; eligibility, cap and breaker still apply. `--artifacts`: a
   subset of the declared ones.
@@ -176,7 +177,7 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 | Code | Meaning | Caller should |
 | --- | --- | --- |
 | command's own (`128+N` if killed by signal N) | the command ran, locally or remotely | treat as the real result |
-| 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; uncreatable detached log | fix the call |
+| 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; `--local` or `BITC_PROVIDER=local` on a pool with no local provider; uncreatable detached log | fix the call |
 | 66 `EX_NOINPUT` | `wait`/`logs`/`cancel`: no such job | check the name |
 | 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; a container pool's runtime CLI is not on PATH, or docker failed before the container existed (6.4); no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
 | 75 `EX_TEMPFAIL` | starved; hook exited 75; remote infrastructure failure after start; no provider left after a transient failure | wait and retry |
@@ -268,7 +269,7 @@ only (repo: 78). **narrowable**: others may only narrow it (widening: 78 in a fi
 | `[defaults] wait`, `pools.<p>.wait` | host, narrow=min | repo `wait`, `--wait` | minimum |
 | `pools.<p>.timeout` (a duration above 0; unset: no limit) | host, narrow=min | `--timeout` (a local run only) | minimum, unset counting as infinite |
 | `pools.<p>.container` (`image`, `runtime`, `mounts`, `cpus`, `memory`; 6.4) | host | — (a repo file: 78) | — |
-| `pools.<p>.providers` | host, narrow=exclude | repo `providers_exclude`, `BITC_PROVIDER=local`, `--local`, `--provider` | host order; removals only |
+| `pools.<p>.providers` | host, narrow=exclude | repo `providers_exclude`, `BITC_PROVIDER=local`, `--local`, `--provider` | host order; removals only: forcing `local` on a pool whose list lacks it is 64 |
 | `pools.<p>.remote_limits.timeout` | host, narrow=min | repo `[pools.<p>.remote] timeout` | minimum |
 | `[remote_limits]`, `pools.<p>.remote_limits.size`, `[providers.*]`, `[compat]`, `[[repos]]`, `[test]` | host | — | — |
 | `providers.<t>.fallback_until` | host, narrow=boundary | — (a repo file, env or flag: 78; a repo file's line is `providers.<t>.fallback_until: host-only key`) | host value, never later than the provider's declaration |
@@ -342,7 +343,7 @@ setup and a root service. CI runs `bitc config check` on both.
 ### 5.6 Environment overrides (complete)
 
 `BITC_DIR` (state dir; never moves accounting), `BITC_CONFIG` (host file), `BITC_POLL` (≥ 100ms),
-`BITC_PROVIDER=local` (the only value), `BITC_ARTIFACTS` (comma list, subset of the declared paths;
+`BITC_PROVIDER=local` (the only value; 64 on a pool with no `local` provider), `BITC_ARTIFACTS` (comma list, subset of the declared paths;
 empty = none; trailing `/` stripped), `BITC_LOG` (`info`, `debug`, `quiet`), `BITC_HOLD` (set by
 bitc, 6.6). Values cannot widen host keys; empty means unset; malformed exits 64; other `BITC_*`
 names are ignored. No variable sets `host.experimental_remote` (5.8): only the host file does.

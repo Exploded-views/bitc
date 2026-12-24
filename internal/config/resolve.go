@@ -323,6 +323,9 @@ func (e *Effective) Resolve(name string) (*Pool, error) {
 		pool.Timeout = *st.timeout
 	}
 	if st.local || e.EnvProvider == "local" {
+		if !contains(pool.Providers, "local") {
+			return nil, noLocalProvider(canon, pool.Providers, st.local, e.EnvProvider == "local")
+		}
 		pool.Providers = []string{"local"}
 	}
 	if st.provider != "" {
@@ -366,6 +369,23 @@ func (e *Effective) Resolve(name string) (*Pool, error) {
 		}
 	}
 	return &pool, nil
+}
+
+// noLocalProvider is the 64 for a caller that forces local on a pool that has no local provider: a
+// caller may only remove providers (spec 5.3), never add this host. It names what to undo.
+func noLocalProvider(pool string, providers []string, flag, env bool) error {
+	const other = "use a pool whose providers include local"
+	by, undo := "--local", "run it without --local"
+	switch {
+	case !flag:
+		by, undo = "BITC_PROVIDER=local", "unset BITC_PROVIDER"
+	case env:
+		undo += " and unset BITC_PROVIDER"
+	}
+	if len(providers) == 0 {
+		return exit.Usagef("%s: pool %s has no providers left; %s", by, pool, other)
+	}
+	return exit.Usagef("%s: pool %s runs only on %s; %s, or %s", by, pool, strings.Join(providers, ", "), undo, other)
 }
 
 // applyUnits replaces the pool's unit count for each --units group (this run only). The group
