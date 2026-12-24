@@ -140,3 +140,102 @@ func TestWatchCancelledWhileTheBundleIsNotTaken(t *testing.T) {
 		t.Errorf("the bundle dir is still there: %v", err)
 	}
 }
+
+// takingPod is a pod whose answers to the PUTs, and whose log, are up to the test.
+func takingPod(t *testing.T, id string, put func(n int64) int, logs func() []string) (provider.Result, *recSink, string, error) {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			w.WriteHeader(put(n.Add(1)))
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			sse(w, logs()...)
+		case strings.HasSuffix(r.URL.Path, ".log") || strings.HasSuffix(r.URL.Path, "/state.json"):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			running(w, 0)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := codeProvider(&codeServer{srv: srv})
+	watchJobK(id, 20*time.Second)
+	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
+	_, dir := codeUpload(t, id, []byte("bundle bytes"))
+	sink := &recSink{}
+	res, err := p.Watch(context.Background(), provider.Handle{ID: id, ResultsURL: srv.URL + "/"}, sink)
+	return res, sink, dir, err
+}
+
+// BEGIN proves that the pod has the bundle, also when its answer to the PUT was lost on the way. What
+// the proxy answers after that must not end a job whose command is running.
+func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
+	var puts, late atomic.Int64
+	var begunAt atomic.Int64 // when the log first showed BEGIN
+	res, _, dir, err := takingPod(t, "pod-begun", func(n int64) int {
+		puts.Store(n)
+		if begunAt.Load() != 0 {
+			late.Add(1)
+			return http.StatusForbidden
+		}
+		return 524
+	}, func() []string {
+		l := booted(0)
+		if puts.Load() == 0 {
+			return l
+		}
+		begunAt.CompareAndSwap(0, time.Now().UnixNano())
+		l = append(l, agent.MarkBegin+" "+zeroNonce)
+		if time.Since(time.Unix(0, begunAt.Load())) > time.Second {
+			l = append(l, agent.MarkExit+" "+zeroNonce+" 0")
+		}
+		return l
+	})
+	if err != nil || !res.Began || res.Exit != 0 {
+		t.Fatalf("Watch: %+v, %v, want the job's own exit 0", res, err)
+	}
+	if late.Load() != 0 {
+		t.Errorf("%d PUTs after BEGIN, want none", late.Load())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the bundle dir is still there: %v", err)
+	}
+}
+
+// After a wait the user is told when the pod took the code; without one there is nothing to say.
+func TestWatchSaysAfterHowManyTriesTheCodeWasTaken(t *testing.T) {
+	for id, c := range map[string]struct {
+		refusals int64
+		want     string
+	}{
+		"pod-taken-first": {0, ""},
+		"pod-taken-third": {2, "code upload: taken after 3 tries, "},
+	} {
+		var taken atomic.Bool
+		res, sink, _, err := takingPod(t, id, func(n int64) int {
+			if n <= c.refusals {
+				return http.StatusNotFound
+			}
+			taken.Store(true)
+			return http.StatusNoContent
+		}, func() []string {
+			l := booted(0)
+			if taken.Load() {
+				l = append(l, agent.MarkBegin+" "+zeroNonce, agent.MarkExit+" "+zeroNonce+" 0")
+			}
+			return l
+		})
+		if err != nil || !res.Began {
+			t.Fatalf("%s: Watch: %+v, %v", id, res, err)
+		}
+		said := ""
+		for _, l := range sink.setup {
+			if strings.HasPrefix(l, "code upload: taken") {
+				said += l
+			}
+		}
+		if (c.want == "") != (said == "") || !strings.HasPrefix(said, c.want) || strings.Count(said, "taken") > 1 {
+			t.Errorf("%s: said %q, want %q", id, said, c.want)
+		}
+	}
+}
