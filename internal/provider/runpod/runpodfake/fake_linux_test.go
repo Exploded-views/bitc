@@ -3,14 +3,15 @@
 package runpodfake
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -112,26 +113,29 @@ func processOne(t *testing.T, argv ...string) (f *Fake, exitLine func() string) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	var pod struct{ ID string }
+	err = json.NewDecoder(resp.Body).Decode(&pod)
 	_ = resp.Body.Close()
-	if resp.StatusCode != 201 {
-		t.Fatal(resp.Status)
+	if resp.StatusCode != 201 || err != nil || pod.ID == "" {
+		t.Fatalf("%s, %v", resp.Status, err)
 	}
+	exit := regexp.MustCompile(regexp.QuoteMeta(agent.MarkExit) + ` nn (\d+)`)
 	return f, func() string {
 		log := ""
-		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-			f.mu.Lock()
+		for range 20 { // one read of the log follows it for 2 s
+			resp, err := http.Get(f.URL() + "/v2/pods/" + pod.ID + "/logs")
+			if err != nil {
+				t.Fatal(err)
+			}
 			log = ""
-			for _, p := range f.pods {
-				for _, l := range p.log {
-					log += l.Line + "\n"
+			for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
+				log += sc.Text() + "\n"
+				if m := exit.FindStringSubmatch(sc.Text()); m != nil {
+					_ = resp.Body.Close()
+					return m[1]
 				}
 			}
-			f.mu.Unlock()
-			if _, rest, ok := strings.Cut(log, agent.MarkExit+" nn "); ok {
-				if code, _, ok := strings.Cut(rest, "\n"); ok {
-					return code
-				}
-			}
+			_ = resp.Body.Close()
 		}
 		t.Fatalf("no exit marker:\n%s", log)
 		return ""
@@ -163,30 +167,15 @@ func TestAStopOfThePodEndsTheJob(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, _ := processOne(t, "sh", "-c", `trap "" TERM; exec 9>"$0"; (sleep 300 &) ; echo up >&9; sleep 300`, fifo)
+	r, err := os.Open(fifo) // returns when the job has opened its end
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	f, _ := processOne(t, "sh", "-c", `trap "" TERM; exec 9>"$0"; (sleep 300 &) ; echo up >&9; sleep 300`, fifo)
-	read := func(what string) string {
-		t.Helper()
-		b := make([]byte, 16)
-		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-			_ = r.SetReadDeadline(time.Now().Add(20 * time.Second))
-			n, err := r.Read(b)
-			if n > 0 {
-				return string(b[:n])
-			}
-			if errors.Is(err, io.EOF) && what == "end" {
-				return ""
-			}
-		}
-		t.Fatalf("no %s of the job within 20 s", what)
-		return ""
-	}
-	if got := read("start"); got != "up\n" {
-		t.Fatalf("the job said %q", got)
+	b := make([]byte, 3)
+	if _, err := io.ReadFull(r, b); err != nil || string(b) != "up\n" {
+		t.Fatalf("the job said %q, %v", b, err)
 	}
 	f.mu.Lock()
 	var one *os.Process
@@ -197,7 +186,7 @@ func TestAStopOfThePodEndsTheJob(t *testing.T) {
 	if err := syscall.Kill(one.Pid, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if got := read("end"); got != "" {
-		t.Fatalf("the job said %q after the stop", got)
+	if rest, err := io.ReadAll(r); err != nil || len(rest) != 0 { // the end comes when nobody holds the pipe any more
+		t.Fatalf("after the stop: %q, %v", rest, err)
 	}
 }

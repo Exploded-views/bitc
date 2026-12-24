@@ -3,6 +3,7 @@
 package podinit
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -117,7 +117,6 @@ func TestADeadOrphanIsCollectedWhileTheJobRuns(t *testing.T) {
 
 func TestAnOrphanThatStillRunsHoldsNothingUp(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	start := time.Now()
 	out, code := run(t, keeper(t, "keeper", sh("(sleep 60 >/dev/null 2>&1 & echo $! > "+pidFile+"); exit 4")...))
 	b, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -128,31 +127,29 @@ func TestAnOrphanThatStillRunsHoldsNothingUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
-	if code != 4 || time.Since(start) > 30*time.Second {
-		t.Errorf("exit %d after %v: %s; want 4 without waiting for the orphan", code, time.Since(start), out)
+	if code != 4 {
+		t.Errorf("exit %d: %s; want 4", code, out)
 	}
 	if err := syscall.Kill(pid, 0); err != nil {
-		t.Errorf("the running orphan was ended: %v", err)
+		t.Errorf("the orphan is gone (%v): it was ended, or the keeper waited for it", err)
 	}
 }
 
 // A stop of the container reaches process 1 alone.
 func TestAStopReachesTheJob(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
-		ready := filepath.Join(t.TempDir(), "ready")
-		c := keeper(t, "keeper", sh("trap 'exit 7' TERM INT HUP; echo x > "+ready+"; i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done")...)
+		c := keeper(t, "keeper", sh("trap 'exit 7' TERM INT HUP; echo up; i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done")...)
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		says, err := c.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
 		group := c.Process.Pid
-		for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			if _, err := os.Stat(ready); err == nil {
-				break
-			}
-			if time.Now().After(end) {
-				t.Fatal("the job did not start")
-			}
+		if l, err := bufio.NewReader(says).ReadString('\n'); l != "up\n" {
+			t.Fatalf("the job did not start: %q, %v", l, err)
 		}
 		_ = c.Process.Signal(sig)
 		_ = c.Wait()

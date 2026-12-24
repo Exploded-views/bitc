@@ -513,14 +513,13 @@ func TestWatchSendsTheBundleOnTheFirstVerifiedStateOnceOnly(t *testing.T) {
 	}
 }
 
-// tryAll sends as Watch does, one try after the other with the pauses between, until an end.
+// tryAll sends as Watch does, one try after the other until an end, but without the pauses, which are Watch's.
 func tryAll(ctx context.Context, p *Provider, h provider.Handle, up *upload, until time.Time) error {
 	s := &sending{up: up, until: until}
 	for {
 		if done, err := p.tryCode(ctx, h, s, "bearer"); done || err != nil {
 			return err
 		}
-		time.Sleep(time.Until(s.next))
 	}
 }
 

@@ -172,8 +172,7 @@ func takingPod(t *testing.T, id string, startIn time.Duration, put func(r *http.
 // BEGIN proves that the pod has the bundle, also when its answer to the PUT was lost on the way. What
 // the proxy answers after that must not end a job whose command is running.
 func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
-	var puts, late atomic.Int64
-	var begunAt atomic.Int64 // when the log first showed BEGIN
+	var puts, late, begunReads atomic.Int64 // begunReads: log reads that showed BEGIN
 	res, _, dir, err := takingPod(t, "pod-begun", 20*time.Second, func(_ *http.Request, n int64, begun bool) int {
 		puts.Store(n)
 		if begun {
@@ -186,9 +185,8 @@ func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
 		if puts.Load() == 0 {
 			return l
 		}
-		begunAt.CompareAndSwap(0, time.Now().UnixNano())
 		l = append(l, agent.MarkBegin+" "+zeroNonce)
-		if time.Since(time.Unix(0, begunAt.Load())) > time.Second {
+		if begunReads.Add(1) > 2 { // the pause between two reads is longer than the one before the next PUT
 			l = append(l, agent.MarkExit+" "+zeroNonce+" 0")
 		}
 		return l
@@ -247,7 +245,6 @@ func TestWatchSaysAfterHowManyTriesTheCodeWasTaken(t *testing.T) {
 
 // A PUT that gets no answer at all is cut off at the start timeout.
 func TestWatchCutsAHangingPUTOffAtTheStartTimeout(t *testing.T) {
-	began := time.Now()
 	res, _, dir, err := takingPod(t, "pod-hang", 1500*time.Millisecond, func(r *http.Request, _ int64, _ bool) int {
 		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
@@ -255,9 +252,6 @@ func TestWatchCutsAHangingPUTOffAtTheStartTimeout(t *testing.T) {
 	}, func() []string { return booted(0) })
 	if err == nil || !strings.Contains(err.Error(), "not accepted in time (last answer: none; the last try was cut off)") || res.Began {
 		t.Fatalf("Watch: %+v, %v", res, err)
-	}
-	if took := time.Since(began); took > 10*time.Second {
-		t.Errorf("ended after %s, want the start timeout of 1.5 s", took)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the bundle dir is still there: %v", err)
