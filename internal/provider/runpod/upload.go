@@ -115,7 +115,8 @@ func (p *Provider) scaled(d time.Duration) time.Duration {
 
 // sendCode PUTs the bundle to <results URL>code.bundle with the job's bearer until the pod takes it
 // or until passes. 204 is done; 409 means the pod already has this job's bundle (or no longer takes
-// one), which is done too. A network error or 502/503/504 (the proxy is not ready yet) is retried; any other answer
+// one), which is done too. A network error, 502/503/504 (the proxy is not ready yet) or 404 (the proxy
+// does not know the new pod yet; the agent answers a wrong bearer the same way) is retried; any other answer
 // ends it.
 func (p *Provider) sendCode(ctx context.Context, h provider.Handle, u *upload, until time.Time, bearer string) error {
 	if p.http == nil || h.ResultsURL == "" {
@@ -129,8 +130,10 @@ func (p *Provider) sendCode(ctx context.Context, h provider.Handle, u *upload, u
 		switch {
 		case err == nil && (code == http.StatusNoContent || code == http.StatusConflict):
 			return nil
-		case err == nil && code != http.StatusBadGateway && code != http.StatusServiceUnavailable && code != http.StatusGatewayTimeout:
+		case err == nil && code != http.StatusNotFound && code != http.StatusBadGateway && code != http.StatusServiceUnavailable && code != http.StatusGatewayTimeout:
 			return fmt.Errorf("the pod answered HTTP %d", code)
+		case err != nil && last != "" && ctx.Err() != nil:
+			// the deadline cut this try off: the answer before it says more
 		case err != nil:
 			last = "network error"
 		default:

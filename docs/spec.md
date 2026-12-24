@@ -873,7 +873,8 @@ bearer and the exact `Content-Length`. That is the results server's only write r
 bundle (204); a wrong length or hash is 400 and may be retried; a second upload after a good one, or
 one after the code step began, is 409 (the host counts 409 as received); a PUT while another is still
 streaming is 503 (retryable); free space under the work root below 3 times the length plus 1 GiB is
-507. The host retries only network errors and 502/503/504 until the start timeout. The host sends
+507. The host retries only network errors, 404 (the proxy does not know a new pod at once) and
+502/503/504 until the start timeout. The host sends
 the bundle once, as soon as it sees the boot marker or reads the first verified state, whichever
 comes first. The agent waits for the bundle until the earlier of boot plus 10 minutes and the
 deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a

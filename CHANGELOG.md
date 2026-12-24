@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- With `transport = { kind = "upload" }` on RunPod, a 404 answer to the code upload is tried again until
+  the start timeout. The proxy in front of a new pod can answer 404 for a short time, and bitc took the
+  first one as a refusal: the job ended with exit 75 before its command ran.
+
 ## [0.1.8] - 2026-12-21
 
 ### Added
