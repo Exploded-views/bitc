@@ -1,0 +1,344 @@
+package rails
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Exploded-views/bitc/internal/agent"
+	"github.com/Exploded-views/bitc/internal/config"
+	"github.com/Exploded-views/bitc/internal/provider"
+	"github.com/Exploded-views/bitc/internal/redact"
+	"github.com/Exploded-views/bitc/internal/remote"
+	"github.com/Exploded-views/bitc/internal/run"
+	"github.com/Exploded-views/bitc/internal/state"
+)
+
+// podStub holds one pod that stays listed until a delete of it is accepted.
+type podStub struct {
+	stubProvider
+	refuse  int // deletes refused before one is accepted; -1 refuses all
+	exit    int
+	age     time.Duration // how long before Launch returned the pod began to bill
+	deletes int
+	alive   bool
+	key     []byte
+	owner   string
+	pod     provider.Resource
+	created time.Time
+}
+
+func (s *podStub) Info() provider.Info {
+	return provider.Info{Type: "left-rails", Caps: provider.Caps{LiveLogs: true, Spend: true}}
+}
+
+func (s *podStub) Launch(_ context.Context, j *provider.JobSpec) (provider.Handle, error) {
+	s.key, s.owner, s.alive = j.MacKey[:], j.Owner, true
+	s.created = time.Now().Add(-s.age)
+	s.pod = provider.Resource{ID: "r1", Name: j.Name, Install: j.Install, Expires: j.Expiry, Created: s.created, State: "running"}
+	return provider.Handle{ID: "r1", Name: j.Name, Created: s.created}, nil
+}
+
+func (s *podStub) Watch(_ context.Context, _ provider.Handle, out provider.Sink) (provider.Result, error) {
+	out.Phase(provider.Begun, "")
+	return provider.Result{Exit: s.exit, Began: true}, nil
+}
+
+func (s *podStub) Output(_ context.Context, _ provider.Handle, st provider.Stream, _ int64, w io.Writer) error {
+	if st == provider.ResultFile {
+		empty := sha256.Sum256(nil)
+		sum := hex.EncodeToString(empty[:])
+		b, _ := json.Marshal(agent.Sign(s.key, agent.ResultFile{Exit: s.exit, OutSHA256: sum, ErrSHA256: sum}))
+		_, _ = w.Write(b)
+	}
+	return nil
+}
+
+func (s *podStub) Owner(context.Context, string) (string, error) { return s.owner, nil }
+
+func (s *podStub) Teardown(context.Context, string) error {
+	s.deletes++
+	if s.refuse < 0 || s.deletes <= s.refuse {
+		return errors.New("HTTP 429 slow down")
+	}
+	s.alive = false
+	return nil
+}
+
+func (s *podStub) List(context.Context, []string) ([]provider.Resource, error) {
+	if s.alive {
+		return []provider.Resource{s.pod}, nil
+	}
+	return nil, nil
+}
+
+type leftEnv struct {
+	stub *podStub
+	eff  *config.Effective
+	core *config.Provider
+	dir  string // ACCOUNT/remote/<type>
+}
+
+// within fails the test when fn has not ended in time: every test here has an end of its own.
+func within(t *testing.T, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Minute):
+		t.Fatal("did not end")
+	}
+}
+
+// runLeft runs one job through Walk with the real rails. The test time scale makes the waits
+// between the deletes nearly nothing.
+func runLeft(t *testing.T, stub *podStub) (*leftEnv, run.Outcome) {
+	t.Helper()
+	root := t.TempDir()
+	acct := filepath.Join(root, "account")
+	core := &config.Provider{Type: "left-rails", NamePrefix: "bitc", APIKey: "k", StartTimeout: time.Minute,
+		LaunchWait: time.Hour, DailyUSD: 10_000_000, MaxLive: 4, Raw: map[string]any{}}
+	core.Transport.Remote = "bitc-no-such-remote"
+	eff := &config.Effective{Worktree: root, Cwd: root, Host: config.Host{StateDir: root}, LogLevel: "info",
+		Test:      &config.Test{AgentURL: "http://127.0.0.1:9/bitc", AccountingDir: acct, TimeScale: 0.00001},
+		Providers: map[string]*config.Provider{"left-rails": core}}
+	eff.RemoteLimits.Worktrees = []string{"**"}
+	pool := &config.Pool{Name: "heavy", Providers: []string{"left-rails"}, RemoteSize: map[string]string{"left-rails": "s"},
+		Remote: &config.PoolRemote{}, RemoteTimeout: time.Hour}
+	p := &run.Prepared{Eff: eff, Pool: pool, Layout: state.Layout{Root: root}, Job: "j1", Redact: redact.New(),
+		Args: run.RunArgs{Argv: []string{"true"}}}
+	provider.Register("left-rails", provider.Factory{
+		New: func(*config.Provider, *config.Effective) (provider.Provider, error) { return stub, nil }})
+
+	oPre, oTr := remote.Preflight, remote.Transport
+	defer func() { remote.Preflight, remote.Transport = oPre, oTr }()
+	remote.Preflight = func(context.Context, *remote.Job) error { return nil }
+	remote.Transport = func(context.Context, *remote.Job) (func(), error) { return func() {}, nil }
+
+	var out, errb bytes.Buffer
+	var oc run.Outcome
+	within(t, func() {
+		oc, _, _ = remote.Walk(context.Background(), run.Invocation{Stdout: &out}, p, "left-rails", &errb)
+	})
+	if stub.pod.Name == "" {
+		t.Fatalf("no launch; stderr %q", errb.String())
+	}
+	return &leftEnv{stub: stub, eff: eff, core: core, dir: filepath.Join(acct, "remote", "left-rails")}, oc
+}
+
+func (e *leftEnv) lines(t *testing.T, event string) []ledgerLine {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.dir, "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []ledgerLine
+	for _, s := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var l ledgerLine
+		if err := json.Unmarshal([]byte(s), &l); err != nil {
+			t.Fatal(err)
+		}
+		if l.Event == event && l.Name == e.stub.pod.Name {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (e *leftEnv) reservations() []reservation {
+	return readReservations(filepath.Join(e.dir, "reservations.json"))
+}
+
+// assertLeftOpen: the launch has no end yet and the reservation is kept as an orphan.
+func (e *leftEnv) assertLeftOpen(t *testing.T) {
+	t.Helper()
+	if ends := e.lines(t, "end"); len(ends) != 0 {
+		t.Fatalf("an end was written for a pod that is not gone: %+v", ends)
+	}
+	if rs := e.reservations(); len(rs) != 1 || !rs[0].Orphan || rs[0].Name != e.stub.pod.Name {
+		t.Fatalf("reservations %+v, want the one orphan", rs)
+	}
+}
+
+// assertOneEnd: one launch, one end with a resource, no reservation left.
+func (e *leftEnv) assertOneEnd(t *testing.T) ledgerLine {
+	t.Helper()
+	launches, ends := e.lines(t, "launch"), e.lines(t, "end")
+	if len(launches) != 1 || len(ends) != 1 || !ends[0].Created {
+		t.Fatalf("launches %d ends %+v, want one of each with created true", len(launches), ends)
+	}
+	for _, r := range e.reservations() {
+		if r.Name == e.stub.pod.Name {
+			t.Fatalf("the reservation is still there: %+v", r)
+		}
+	}
+	return ends[0]
+}
+
+// assertCostFromCreate: a pod that began to bill 30.5 minutes before its delete was confirmed
+// costs that share of the estimate, over the span from the create to its expiry.
+func (e *leftEnv) assertCostFromCreate(t *testing.T, end ledgerLine) {
+	t.Helper()
+	span := int(e.stub.pod.Expires.Sub(e.stub.created).Minutes()) + 1
+	want := 0.38 * 31 / float64(span)
+	if end.Minutes != 31 || math.Abs(end.CostUSD-want) > 0.002 || end.EstUSD != 0.38 || end.Exit != "3" {
+		t.Fatalf("end %+v, want 31 minutes, cost %.4f, estimate 0.38, exit 3", end, want)
+	}
+}
+
+func (e *leftEnv) sweep(t *testing.T, dry bool) {
+	t.Helper()
+	var out bytes.Buffer
+	within(t, func() {
+		if err := remote.Sweep(context.Background(), e.eff, dry, "left-rails", false, &out); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// nextCheck is the cap check of the next job on this host.
+func (e *leftEnv) nextCheck(t *testing.T) {
+	t.Helper()
+	var errb bytes.Buffer
+	j := &remote.Job{Type: "left-rails", P: &run.Prepared{Eff: e.eff}, Core: e.core, Prov: e.stub, Stderr: &errb,
+		Spec: &provider.JobSpec{Name: "bitc-next", Expiry: time.Now().Add(time.Hour)}}
+	within(t, func() {
+		release, err := Check(context.Background(), j)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		release()
+	})
+}
+
+// expire moves every reservation's expiry into the past and leaves its other fields as they are.
+func (e *leftEnv) expire(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(e.dir, "reservations.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rs []map[string]any
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(&rs); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		r["expiry"] = time.Now().Add(-time.Minute).Unix()
+	}
+	if b, err = json.Marshal(rs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPodGoneAfterRefusalsHasOneEndAndNoReservation(t *testing.T) {
+	e, oc := runLeft(t, &podStub{refuse: 2})
+	if oc.Code != 0 || e.stub.deletes != 3 || e.stub.alive {
+		t.Fatalf("code %d deletes %d alive %v", oc.Code, e.stub.deletes, e.stub.alive)
+	}
+	e.assertOneEnd(t)
+}
+
+func TestPodLeftBehindHasNoEndAndKeepsItsReservation(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1})
+	e.assertLeftOpen(t)
+}
+
+func TestSweepThatDeletesTheOrphanWritesItsOneEnd(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3, age: 30*time.Minute + 30*time.Second})
+	e.assertLeftOpen(t)
+	e.sweep(t, false) // still refused: nothing changes
+	e.assertLeftOpen(t)
+	e.stub.refuse = 0
+	e.sweep(t, true)
+	e.assertLeftOpen(t)
+	e.sweep(t, false)
+	e.assertCostFromCreate(t, e.assertOneEnd(t))
+	e.sweep(t, false)
+	e.assertOneEnd(t)
+}
+
+func TestCapCheckThatDeletesTheOrphanWritesItsOneEnd(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3, age: 30*time.Minute + 30*time.Second})
+	e.assertLeftOpen(t)
+	e.stub.refuse = 0
+	e.nextCheck(t)
+	e.assertCostFromCreate(t, e.assertOneEnd(t))
+	e.nextCheck(t)
+	e.assertOneEnd(t)
+}
+
+func TestExpiredOrphanIsEndedWithTheWholeEstimate(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3})
+	e.assertLeftOpen(t)
+	e.expire(t)
+	if got := PruneReservationsIn(e.dir, true); len(got) != 1 {
+		t.Fatalf("dry: %v", got)
+	}
+	if ends := e.lines(t, "end"); len(ends) != 0 {
+		t.Fatalf("a dry run wrote %+v", ends)
+	}
+	PruneReservationsIn(e.dir, false)
+	end := e.assertOneEnd(t)
+	if end.CostUSD != 0.38 || end.EstUSD != 0.38 || end.Exit != "3" {
+		t.Fatalf("end %+v, want the whole estimate 0.38 and exit 3", end)
+	}
+	PruneReservationsIn(e.dir, false)
+	e.assertOneEnd(t)
+}
+
+func TestExpiredOrphanDroppedByTheNextCheckIsEndedToo(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3})
+	e.assertLeftOpen(t)
+	e.expire(t)
+	e.nextCheck(t)
+	if end := e.assertOneEnd(t); end.CostUSD != 0.38 {
+		t.Fatalf("end %+v, want the whole estimate", end)
+	}
+}
+
+// A reservation an older bitc wrote holds nothing an end could be made of: it is dropped, and
+// its launch keeps the end that bitc already wrote for it.
+func TestOrphanWithoutTheEndFieldsIsDroppedAsBefore(t *testing.T) {
+	for name, drop := range map[string]func(dir string){
+		"confirmed gone": func(dir string) { DropOrphan(dir, "bitc-old") },
+		"expired":        func(dir string) { PruneReservationsIn(dir, false) },
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "reservations.json")
+		exp := time.Now().Add(time.Hour)
+		if name == "expired" {
+			exp = time.Now().Add(-time.Minute)
+		}
+		if err := writeReservations(path, []reservation{{Name: "bitc-old", Estimate: 380_000, Expiry: exp.Unix(), Orphan: true}}); err != nil {
+			t.Fatal(err)
+		}
+		drop(dir)
+		if rs := readReservations(path); len(rs) != 0 {
+			t.Errorf("%s: kept %+v", name, rs)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ledger.jsonl")); err == nil {
+			t.Errorf("%s: a ledger line was written", name)
+		}
+	}
+}

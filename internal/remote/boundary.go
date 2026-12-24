@@ -43,6 +43,9 @@ func (j *Job) boundary() provider.Boundary {
 	return b
 }
 
+// teardownWaits are the growing waits between the tries to delete a job's resource.
+var teardownWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
 // tearDownByID tears the resource down (10 s bound); true when it is confirmed gone.
 func (j *Job) tearDownByID(id string) bool {
 	if id == "" {
