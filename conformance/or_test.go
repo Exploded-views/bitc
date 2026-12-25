@@ -244,6 +244,7 @@ func TestV6_BeforeBeginTearsDownAnd75RefDeleted(t *testing.T) {
 func TestV7_StatusPolledOnTheFixedInterval(t *testing.T) {
 	h := harness.New(t)
 	f, _ := rpRepo(t, h, "")
+	h.HostConfig(rpHost(f, "status_interval = \"5s\"\n")) // the default is 60s
 	h.Run("run", "heavy", "--", "sh", "-c", "sleep 3")
 	n := 0
 	for _, c := range f.Calls() {
@@ -252,7 +253,7 @@ func TestV7_StatusPolledOnTheFixedInterval(t *testing.T) {
 		}
 	}
 	if n < 3 {
-		t.Fatalf("%d status polls in 3s at 15s x 0.05", n)
+		t.Fatalf("%d status polls in 3s at 5s x 0.05", n)
 	}
 }
 
@@ -393,7 +394,8 @@ func TestOR7_LogReadsAreTailOnlyAndA429BurstIsBackedOff(t *testing.T) {
 	h := harness.New(t)
 	f, _ := rpRepo(t, h, "")
 	f.Behave("logs-429-burst")
-	r := h.Run("run", "heavy", "--", "sh", "-c", "echo a; sleep 1; echo b; exit 3")
+	h.HostConfig(rpHost(f, "log_interval = \"5s\"\n")) // reads close enough to outlast the burst
+	r := h.Run("run", "heavy", "--", "sh", "-c", "echo a; sleep 2; echo b; exit 3")
 	if r.Code != 3 || r.Stdout != "a\nb\n" || strings.Contains(r.Stdout+r.Stderr, "__BITC_") {
 		t.Fatalf("%+v", r)
 	}

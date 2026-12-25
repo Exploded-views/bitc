@@ -41,7 +41,10 @@ type Provider struct {
 	api   *client
 	http  *http.Client
 	test  bool                              // [test] http_results
-	scale func(time.Duration) time.Duration // [test] time_scale for the fixed 15s/60s intervals
+	scale func(time.Duration) time.Duration // [test] time_scale for Watch's and the upload's intervals
+	// now and wait are Watch's clock; unset: time.Now and a timer. Tests set both.
+	now  func() time.Time
+	wait func(ctx context.Context, d time.Duration)
 	// worktree is the repository the upload transport bundles the job's commit from.
 	worktree string
 	// eff locates the accounting dir the upload bundle is kept under.

@@ -333,7 +333,7 @@ and a test fails when a tag, the reference and this table disagree.
 | `[[repos]]` grants (`match`, `config`, `clone_url`, `deploy_secret`, `root_steps`) / repo artifact `replace` | none (no deploy key or root steps) / `true` | host / repo |
 
 Fixed, not keys: `wait` polls every 10 s; processes left in a hold's group are killed at its end;
-an unparsable `sh -c` string is checked only by its leading simple command (6.7); remote status polls every 15 s, results every 2 s.
+an unparsable `sh -c` string is checked only by its leading simple command (6.7); remote status polls every 60 s (RunPod: `status_interval`), results every 2 s.
 
 ### 5.5 Full example
 
@@ -1612,9 +1612,14 @@ volume (caches: 16.1).
   at debug without env; the 4xx error line carries the API's message, first line only, never the env); 401/402/403 → unavailable; 413 → ineligible; 429/5xx → transient.
 - **Watch:** before BEGIN, container-log SSE in ≤ 60s slices, each a `tail=5000` read (never
   `since=`: the live API answered it with nothing, 2026-10-23), deduped by timestamp and line, as
-  `pod: <line>`. Log reads are spaced (2s before BEGIN, 5s after, when they only have to deliver
-  markers); a 429 backs them off (its `Retry-After` when sent, else 2s doubling to 30s) without
-  delaying the status poll (15s), the start timeout or the deadline. After BEGIN the results server
+  `pod: <line>`. The log and status reads count against the account's API quota, so they are far
+  apart: the log every 10s before BEGIN and every `log_interval` after it (default 30s; also before
+  BEGIN when shorter than 10s), the status every `status_interval` (default 60s), each key 5s to 5m in
+  `[providers.runpod]`. The results server does not count, and its `state.json` is read every 5s: it
+  says when the command began and ended, and before BEGIN its word (begun, or setup failed) brings the
+  next log read forward. A 429 backs the log reads off (its `Retry-After` when sent, else 2s doubling
+  to 30s, never closer than the interval) without delaying the status poll, the start timeout or the
+  deadline. After BEGIN the results server
   `https://<pod>-<port>.<proxy_domain>/v1/<file>` carries the output: `out.log` and `err.log` are
   served while they grow (the agent serves the `.part` under the final name), tailed by `Range` from
   the forwarded offset every 2s, so output reaches the caller while the job runs; `result.json`, the

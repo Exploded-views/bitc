@@ -2,6 +2,7 @@ package runpod
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -22,8 +23,36 @@ import (
 // and its EXIT marker before it gives up on a begun job (spec 8.4 step 3, 8.7).
 const postBeginGrace = 2 * time.Minute
 
-// Watch follows the container log until BEGIN, then the results server, polling status every
-// 15s (spec 8.7). Markers count only with this job's nonce.
+// The rhythm of Watch. The API counts the log and status reads against the account's quota, so
+// they are far apart; the results server is the pod itself behind the proxy and does not count.
+const (
+	statePoll             = 5 * time.Second  // state.json: how soon BEGIN and the end are seen
+	bootLogGap            = 10 * time.Second // log reads before BEGIN (log_interval if shorter)
+	defaultLogInterval    = 30 * time.Second // log_interval: log reads after BEGIN
+	defaultStatusInterval = 60 * time.Second // status_interval
+)
+
+func (p *Provider) watchNow() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// watchWait returns after d, or when ctx ends.
+func (p *Provider) watchWait(ctx context.Context, d time.Duration) {
+	if p.wait != nil {
+		p.wait(ctx, d)
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// Watch follows the pod through its results server's state, the container log and the pod's status
+// (spec 8.7). Markers count only with this job's nonce.
 func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Sink) (provider.Result, error) {
 	j := jobOf(h.ID)
 	if j == nil {
@@ -34,16 +63,21 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 	began, boots := false, 0
 	var maxSeq int64
 	sawBegin := false // BEGIN came from the log stream
-	nextStatus := time.Now()
+	logEvery := cmp.Or(p.set.LogInterval, defaultLogInterval)
+	statusEvery := cmp.Or(p.set.StatusInterval, defaultStatusInterval)
+	now := p.watchNow
+	until := func(t time.Time) time.Duration { return t.Sub(now()) }
+	nextStatus, nextState := now(), now()
 	var beganAt time.Time // when the host first saw BEGIN
 	startedAt := ""       // the pod's startedAt at the first status read that had one
-	var nextTail, nextLog time.Time
+	var nextTail, nextLog, throttledUntil time.Time
 	var logBackoff time.Duration // the last 429 wait (unscaled); 0 after a good read
+	readAhead := false           // the state's word has brought a log read forward
 	dbg := debugWatch()
 	offs := map[provider.Stream]int64{}
 	// startCode takes the upload transport's bundle, once: the agent waits for it. It is called at the
-	// BOOT marker and at the first verified state read, whichever comes first (the log stream is
-	// lossy, so BOOT may never show); the bundle is taken out of the map, so a second call finds
+	// BOOT marker and at the first verified state read, whichever comes first (the agent writes
+	// state.json right after BOOT, and the log stream is lossy); the bundle is taken out of the map, so a second call finds
 	// nothing. The loop's last step sends it, and it is removed once sent and on every way out of here.
 	var code *sending
 	defer func() {
@@ -53,7 +87,7 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 	}()
 	startCode := func() {
 		if up := takeUpload(h.ID); up != nil {
-			code = p.newSending(up, time.Now(), j.Deadline.Add(-j.Timeout))
+			code = p.newSending(up, now(), j.Deadline.Add(-j.Timeout))
 		}
 	}
 	// tail copies what the results server has past the forwarded offsets into the sink (spec 8.7:
@@ -64,81 +98,17 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			_ = p.Output(ctx, h, st, offs[st], w) // a failed or empty read is retried on the next tick
 		}
 	}
-	for {
-		if ctx.Err() != nil {
-			return provider.Result{Began: began}, ctx.Err()
+	begin := func() {
+		began = true
+		beganAt = now()
+		nextTail = now().Add(p.scaled(2 * time.Second))
+		out.Phase(provider.Begun, "")
+		if startedAt == "" {
+			nextStatus = now() // a restart is told from the first startedAt: read one now
 		}
-		// start timeout: no BEGIN by create + start_timeout (= D - timeout). The pod exists, so the
-		// host tears it down and exits 75, never a fallback (spec 8.2).
-		if startBy := j.Deadline.Add(-j.Timeout); !began && time.Now().After(startBy) {
-			if code != nil {
-				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, code.late())
-			}
-			return provider.Result{}, fmt.Errorf("pod %s did not start the command within %d min", h.ID, int(startBy.Sub(j.Created).Minutes()))
-		}
-		// the agent kills the command at min(BEGIN + timeout, D); the host waits a grace for that
-		// kill and the EXIT marker, counting from when it saw BEGIN (spec 8.4 step 3)
-		if began && time.Now().After(minTime(beganAt.Add(j.Timeout), j.Deadline).Add(p.scale(postBeginGrace))) {
-			return provider.Result{Began: true}, fmt.Errorf("pod %s timed out after %d min", h.ID, int(j.Timeout.Minutes()))
-		}
-		// Log reads are tail=5000 slices (the since= query returned nothing on the live API,
-		// 2026-10-23; the dedupe below drops what was already seen). One slice lasts at most 60s and
-		// never past the next status poll; reads are spaced (2s before BEGIN, 5s after, when the
-		// results server carries the output and the log only has to deliver markers) and a 429
-		// backs them off, so the status, tail and start/deadline checks run on their own clocks.
-		var lines []logLine
-		if !time.Now().Before(nextLog) {
-			slice := min(p.scale(60*time.Second), max(time.Until(nextStatus), p.scale(time.Second)))
-			if began {
-				slice = min(slice, p.scale(2*time.Second))
-			}
-			if code != nil { // the next try is due before the slice would end
-				slice = min(slice, max(time.Until(code.next), p.scale(time.Second)))
-			}
-			began0 := time.Now()
-			ls, st, err := p.logSlice(ctx, h.ID, slice)
-			if dbg {
-				p.traceSlice(st, ls, began0, err)
-			}
-			lines = ls
-			wait := 2 * time.Second
-			if began {
-				wait = 5 * time.Second
-			}
-			var le *logErr
-			switch {
-			case err == nil:
-				logBackoff = 0
-			case errors.As(err, &le) && le.status == 429:
-				switch {
-				case le.retryAfter > 0:
-					wait = min(le.retryAfter, 2*time.Minute)
-				case logBackoff == 0:
-					wait = 2 * time.Second
-				default:
-					wait = min(2*logBackoff, 30*time.Second)
-				}
-				logBackoff = wait
-				if dbg {
-					fmt.Fprintf(debugOut, "watch: log read throttled (429), next read in %s\n", wait)
-				}
-			default:
-				wait = time.Second // do not spin while the log endpoint is unreachable
-			}
-			nextLog = time.Now().Add(p.scale(wait))
-		} else {
-			wake := minTime(nextLog, nextStatus)
-			if code != nil {
-				wake = minTime(wake, code.next)
-			}
-			if began {
-				wake = minTime(wake, nextTail)
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(min(max(time.Until(wake), time.Millisecond), p.scale(time.Second))):
-			}
-		}
+	}
+	// take delivers the lines not seen before; done means that they show how Watch ends.
+	take := func(lines []logLine) (res provider.Result, done bool, err error) {
 		for _, l := range lines {
 			key := l.ts + " " + l.line
 			if seen[key] > 0 {
@@ -154,72 +124,150 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			case m.Kind == agent.MarkBoot:
 				boots++
 				if began && boots > 1 {
-					return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
+					return provider.Result{Began: true}, true, fmt.Errorf("pod %s restarted while the command ran", h.ID)
 				}
 				// upload transport: the agent waits for the bundle, so it goes in this round, before BEGIN
 				startCode()
 			case m.Kind == agent.MarkSetupFailed:
 				// the agent's class decides 69 (repo) or 75 (infra, missing or unparsable: m.Class
 				// is "" then); the host tears the pod down either way (spec 8.2, 8.4, 15.9)
-				return provider.Result{}, &provider.ErrSetup{Step: m.Arg, Class: m.Class, Line: m.Line}
+				return provider.Result{}, true, &provider.ErrSetup{Step: m.Arg, Class: m.Class, Line: m.Line}
 			case m.Kind == agent.MarkLost:
 				if began {
-					return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
+					return provider.Result{Began: true}, true, fmt.Errorf("pod %s restarted while the command ran", h.ID)
 				}
-				return provider.Result{}, fmt.Errorf("pod %s restarted before the command started", h.ID)
+				return provider.Result{}, true, fmt.Errorf("pod %s restarted before the command started", h.ID)
 			case m.Kind == agent.MarkBegin:
-				began, sawBegin = true, true
-				beganAt = time.Now()
-				nextTail = time.Now().Add(p.scale(2 * time.Second))
-				out.Phase(provider.Begun, "")
+				sawBegin = true
+				if !began {
+					begin()
+				}
 			case m.Kind == agent.MarkExit:
-				code, _ := strconv.Atoi(m.Arg) // ParseMarker validated it
+				exit, _ := strconv.Atoi(m.Arg) // ParseMarker validated it
 				if began {
 					tail() // the logs are complete once the agent printed EXIT: forward the rest
 				}
-				return provider.Result{Exit: code, Began: true}, nil
+				return provider.Result{Exit: exit, Began: true}, true, nil
 			}
 		}
-		if began && !time.Now().Before(nextTail) {
+		return provider.Result{}, false, nil
+	}
+	// readLog makes one log read of at most slice. Log reads are tail=5000 slices (the since= query
+	// returned nothing on the live API, 2026-10-23; take drops what was already seen). The next one
+	// is due log_interval after this one began (bootLogGap before BEGIN), and not before a 429's
+	// wait is over.
+	readLog := func(slice time.Duration) (provider.Result, bool, error) {
+		from, wall := now(), time.Now()
+		lines, status, err := p.logSlice(ctx, h.ID, slice)
+		if dbg {
+			p.traceSlice(status, lines, wall, err)
+		}
+		var le *logErr
+		switch {
+		case err == nil:
+			logBackoff = 0
+		case errors.As(err, &le) && le.status == 429:
+			switch {
+			case le.retryAfter > 0:
+				logBackoff = min(le.retryAfter, 2*time.Minute)
+			case logBackoff == 0:
+				logBackoff = 2 * time.Second
+			default:
+				logBackoff = min(2*logBackoff, 30*time.Second)
+			}
+			throttledUntil = now().Add(p.scaled(logBackoff))
+			if dbg {
+				fmt.Fprintf(debugOut, "watch: log read throttled (429), no read for %s\n", logBackoff)
+			}
+		}
+		res, done, terr := take(lines)
+		gap := logEvery
+		if !began {
+			gap = min(bootLogGap, logEvery)
+		}
+		nextLog = from.Add(p.scaled(gap))
+		if throttledUntil.After(nextLog) {
+			nextLog = throttledUntil
+		}
+		return res, done, terr
+	}
+	// catchUp reads the log out of turn, unless a 429 is still being waited out: before BEGIN the
+	// log alone has what the setup printed and the class of a setup failure.
+	catchUp := func() (provider.Result, bool, error) {
+		if now().Before(throttledUntil) {
+			return provider.Result{}, false, nil
+		}
+		return readLog(p.scaled(2 * time.Second))
+	}
+	for {
+		if ctx.Err() != nil {
+			return provider.Result{Began: began}, ctx.Err()
+		}
+		// start timeout: no BEGIN by create + start_timeout (= D - timeout). The pod exists, so the
+		// host tears it down and exits 75, never a fallback (spec 8.2).
+		if startBy := j.Deadline.Add(-j.Timeout); !began && now().After(startBy) {
+			if res, done, err := catchUp(); done {
+				return res, err
+			}
+			if !began {
+				if code != nil {
+					return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, code.late())
+				}
+				return provider.Result{}, fmt.Errorf("pod %s did not start the command within %d min", h.ID, int(startBy.Sub(j.Created).Minutes()))
+			}
+		}
+		// the agent kills the command at min(BEGIN + timeout, D); the host waits a grace for that
+		// kill and the EXIT marker, counting from when it saw BEGIN (spec 8.4 step 3)
+		if began && now().After(minTime(beganAt.Add(j.Timeout), j.Deadline).Add(p.scaled(postBeginGrace))) {
+			return provider.Result{Began: true}, fmt.Errorf("pod %s timed out after %d min", h.ID, int(j.Timeout.Minutes()))
+		}
+		// A log read lasts as long as the endpoint keeps it open, at most 60s and never past what is
+		// due next; the state, status, tail and start/deadline checks run on their own clocks.
+		if !now().Before(nextLog) {
+			slice := min(p.scaled(60*time.Second), max(until(minTime(nextStatus, nextState)), p.scaled(time.Second)))
+			if began {
+				slice = min(slice, p.scaled(2*time.Second))
+			}
+			if code != nil { // the next try is due before the slice would end
+				slice = min(slice, max(until(code.next), p.scaled(time.Second)))
+			}
+			if res, done, err := readLog(slice); done {
+				return res, err
+			}
+		} else {
+			wake := minTime(nextLog, minTime(nextStatus, nextState))
+			if code != nil {
+				wake = minTime(wake, code.next)
+			}
+			if began {
+				wake = minTime(wake, nextTail)
+			}
+			p.watchWait(ctx, min(max(until(wake), time.Millisecond), p.scaled(time.Second)))
+		}
+		if began && !now().Before(nextTail) {
 			tail()
-			nextTail = time.Now().Add(p.scale(2 * time.Second))
+			nextTail = now().Add(p.scaled(2 * time.Second))
 		}
-		if time.Now().After(nextStatus) {
-			nextStatus = time.Now().Add(p.scale(15 * time.Second))
-			st, sa, err := p.statusStart(ctx, h.ID)
-			// a new start of the pod is a restart even when the container never printed a second
-			// BOOT (build mode: the stub's fetch fails once the host deleted the agent ref)
-			if err == nil && sa != "" {
-				if startedAt == "" {
-					startedAt = sa
-				} else if sa != startedAt {
-					if began {
-						return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
-					}
-					return provider.Result{}, fmt.Errorf("pod %s restarted before the command started", h.ID)
-				}
-			}
-			if err == nil && (st == "gone" || st == "EXITED" || st == "TERMINATED" || st == "ERROR") {
-				if began {
-					return provider.Result{Began: true}, fmt.Errorf("pod %s was lost (%s)", h.ID, st)
-				}
-				return provider.Result{}, fmt.Errorf("pod %s stopped before the command started (%s)", h.ID, st)
-			}
-			// the log stream can miss BEGIN or the end: ask the results server, whose state.json
-			// counts only when its MAC, job and attempt verify. The exit it carries is a hint; the
-			// job's outcome is decided by the verified result.json (orchestrate complete).
+		// The results server's state.json counts only when its MAC, job and attempt verify. It is
+		// how BEGIN and the end are seen soon. The exit it carries is a hint; the job's outcome is
+		// decided by the verified result.json (orchestrate complete).
+		if !now().Before(nextState) {
+			nextState = now().Add(p.scaled(statePoll))
 			if st, ok := p.verifiedState(ctx, h, j, &maxSeq, dbg); ok {
 				// a verified state proves the server is up and the MAC is right: the bundle goes now
 				// when the log stream has not shown BOOT (a no-op once it has been sent)
 				startCode()
-				ended := st.Phase == "ended" && st.Exit != nil
-				if !began && (st.Phase == "begun" || st.Phase == "ended") {
-					began = true
-					beganAt = time.Now()
-					nextTail = time.Now().Add(p.scale(2 * time.Second))
-					out.Phase(provider.Begun, "")
+				ran := st.Phase == "begun" || st.Phase == "ended"
+				if !began && !readAhead && (ran || st.Phase == "setup-failed") {
+					readAhead = true
+					if res, done, err := catchUp(); done {
+						return res, err
+					}
 				}
-				if began && ended {
+				if !began && ran {
+					begin()
+				}
+				if began && st.Phase == "ended" && st.Exit != nil {
 					why := "stream-missed-end"
 					if !sawBegin {
 						why = "stream-missed-begin"
@@ -229,11 +277,41 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				}
 			}
 		}
+		if !now().Before(nextStatus) {
+			nextStatus = now().Add(p.scaled(statusEvery))
+			st, sa, err := p.statusStart(ctx, h.ID)
+			// a new start of the pod is a restart even when the container never printed a second
+			// BOOT (build mode: the stub's fetch fails once the host deleted the agent ref)
+			restarted := false
+			if err == nil && sa != "" {
+				if startedAt == "" {
+					startedAt = sa
+				} else {
+					restarted = sa != startedAt
+				}
+			}
+			stopped := err == nil && (st == "gone" || st == "EXITED" || st == "TERMINATED" || st == "ERROR")
+			if !began && (restarted || stopped) { // a last read of what the pod printed
+				if res, done, err := catchUp(); done {
+					return res, err
+				}
+			}
+			switch {
+			case restarted && began:
+				return provider.Result{Began: true}, fmt.Errorf("pod %s restarted while the command ran", h.ID)
+			case restarted:
+				return provider.Result{}, fmt.Errorf("pod %s restarted before the command started", h.ID)
+			case stopped && began:
+				return provider.Result{Began: true}, fmt.Errorf("pod %s was lost (%s)", h.ID, st)
+			case stopped:
+				return provider.Result{}, fmt.Errorf("pod %s stopped before the command started (%s)", h.ID, st)
+			}
+		}
 		if began && code != nil { // the pod has it: only its answer was lost
 			code.up.close()
 			code = nil
 		}
-		if code != nil && !time.Now().Before(code.next) {
+		if code != nil && !now().Before(code.next) {
 			first := code.last == ""
 			done, err := p.tryCode(ctx, h, code, hex.EncodeToString(j.Bearer[:]))
 			switch {
@@ -243,7 +321,7 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
 			case done:
 				if code.tries > 1 {
-					out.Setup(fmt.Sprintf("code upload: taken after %d tries, %.0f s", code.tries, time.Since(code.from).Seconds()))
+					out.Setup(fmt.Sprintf("code upload: taken after %d tries, %.0f s", code.tries, now().Sub(code.from).Seconds()))
 				}
 				code.up.close()
 				code = nil

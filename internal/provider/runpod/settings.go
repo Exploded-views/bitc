@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"time"
 
 	"github.com/Exploded-views/bitc/internal/config"
 )
@@ -130,6 +131,31 @@ type Settings struct {
 	// CostCenter is [providers.runpod] cost_center: the RunPod cost-centre id every created pod is
 	// attributed to; "" attributes nothing (no extra call).
 	CostCenter string
+	// LogInterval and StatusInterval are log_interval and status_interval: how often Watch asks
+	// the API for the log after BEGIN and for the pod's status; 0 means the default.
+	LogInterval, StatusInterval time.Duration
+}
+
+// The bounds of log_interval and status_interval.
+const (
+	minInterval = 5 * time.Second
+	maxInterval = 5 * time.Minute
+)
+
+// decodeInterval reads log_interval or status_interval.
+func decodeInterval(k string, v any) (time.Duration, error) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, fmt.Errorf("%s must be a string", k)
+	}
+	d, err := config.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s %w", k, err)
+	}
+	if d < minInterval || d > maxInterval {
+		return 0, fmt.Errorf("%s must be %s to %s", k, config.FormatDuration(minInterval), config.FormatDuration(maxInterval))
+	}
+	return d, nil
 }
 
 // DecodeSettings decodes the provider-specific keys strictly (spec 8.5, 8.7).
@@ -186,6 +212,10 @@ func DecodeSettings(raw map[string]any) (Settings, error) {
 				err = fmt.Errorf("port must be 1..65535")
 			}
 			s.Port = int(n)
+		case "log_interval":
+			s.LogInterval, err = decodeInterval(k, raw[k])
+		case "status_interval":
+			s.StatusInterval, err = decodeInterval(k, raw[k])
 		case "pod_env":
 			s.PodEnv, err = decodePodEnv(raw[k])
 		case "sizes":

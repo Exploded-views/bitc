@@ -246,7 +246,7 @@ rows = [
   { id = "V4", task = "2.6a", ported = "TestV4_DroppedTailIsCompleted", desc = "when the log stream misses the end, output is completed from the results server and a note says so" },
   { id = "V5", task = "2.6a", changed = "remote-text", test = "TestV5_AfterBeginFailuresAre75", desc = "after BEGIN, LOST, a second BOOT, a gone resource or the deadline exit 75 with STARVED <pool> (<provider>: <why>)" },
   { id = "V6", task = "2.6a", ported = "TestV6_BeforeBeginTearsDownAnd75RefDeleted", desc = "before BEGIN those events tear the resource down and exit 75 with STARVED, never a fallback or a breaker failure; the job ref is deleted in the background once the command starts" },
-  { id = "V7", task = "2.6a", ported = "TestV7_StatusPolledOnTheFixedInterval", desc = "remote status is polled every 15s" },
+  { id = "V7", task = "2.6a", ported = "TestV7_StatusPolledOnTheFixedInterval", desc = "remote status is polled on the configured interval (default 60 s)" },
 
   # C: remote exit codes, cleanup, ledger
   { id = "C1", task = "2.6a", changed = "internal-69", test = "TestC1_SignalTearsDownAndExits128PlusN", desc = "a remote job returns the command's own code; infrastructure failure after start is 75; a signal tears down and exits 128+N; a bitc bug is 69" },

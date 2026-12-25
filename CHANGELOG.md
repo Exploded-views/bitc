@@ -23,7 +23,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail; network
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
-  setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
+  setup is reported as that at the next read (status: every 60 s), not as a failed upload at the end.
+- A watched RunPod job asks RunPod's API far less often, so that several jobs stay within the account's
+  quota: the log is read every 10 s before the command starts and every 30 s after it, and the status every
+  60 s, while the pod's own results server says every 5 s when the command started and ended. The new
+  `log_interval` (the reads after the start, and before it when shorter than 10 s) and `status_interval`
+  in `[providers.runpod]` set them, each 5 s to 5 min.
 
 ## [0.1.8] - 2026-12-21
 
