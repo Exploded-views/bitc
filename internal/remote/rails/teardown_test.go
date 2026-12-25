@@ -95,23 +95,7 @@ type leftEnv struct {
 	dir  string // ACCOUNT/remote/<type>
 }
 
-// within fails the test when fn has not ended in time: every test here has an end of its own.
-func within(t *testing.T, fn func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn()
-	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("did not end")
-	}
-}
-
-// runLeft runs one job through Walk with the real rails. The test time scale makes the waits
-// between the deletes nearly nothing.
+// runLeft runs one job through Walk with the real rails. No wait between the deletes is slept.
 func runLeft(t *testing.T, stub *podStub) (*leftEnv, run.Outcome) {
 	t.Helper()
 	root := t.TempDir()
@@ -120,7 +104,7 @@ func runLeft(t *testing.T, stub *podStub) (*leftEnv, run.Outcome) {
 		LaunchWait: time.Hour, DailyUSD: 10_000_000, MaxLive: 4, Raw: map[string]any{}}
 	core.Transport.Remote = "bitc-no-such-remote"
 	eff := &config.Effective{Worktree: root, Cwd: root, Host: config.Host{StateDir: root}, LogLevel: "info",
-		Test:      &config.Test{AgentURL: "http://127.0.0.1:9/bitc", AccountingDir: acct, TimeScale: 0.00001},
+		Test:      &config.Test{AgentURL: "http://127.0.0.1:9/bitc", AccountingDir: acct},
 		Providers: map[string]*config.Provider{"left-rails": core}}
 	eff.RemoteLimits.Worktrees = []string{"**"}
 	pool := &config.Pool{Name: "heavy", Providers: []string{"left-rails"}, RemoteSize: map[string]string{"left-rails": "s"},
@@ -130,16 +114,19 @@ func runLeft(t *testing.T, stub *podStub) (*leftEnv, run.Outcome) {
 	provider.Register("left-rails", provider.Factory{
 		New: func(*config.Provider, *config.Effective) (provider.Provider, error) { return stub, nil }})
 
-	oPre, oTr := remote.Preflight, remote.Transport
-	defer func() { remote.Preflight, remote.Transport = oPre, oTr }()
+	oPre, oTr, oSleep := remote.Preflight, remote.Transport, remote.TeardownSleep
+	defer func() { remote.Preflight, remote.Transport, remote.TeardownSleep = oPre, oTr, oSleep }()
+	remote.TeardownSleep = func(time.Duration) {}
 	remote.Preflight = func(context.Context, *remote.Job) error { return nil }
 	remote.Transport = func(context.Context, *remote.Job) (func(), error) { return func() {}, nil }
 
-	var out, errb bytes.Buffer
-	var oc run.Outcome
-	within(t, func() {
-		oc, _, _ = remote.Walk(context.Background(), run.Invocation{Stdout: &out}, p, "left-rails", &errb)
-	})
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	var errb bytes.Buffer
+	oc, _, _ := remote.Walk(context.Background(), run.Invocation{Stdout: null}, p, "left-rails", &errb)
 	if stub.pod.Name == "" {
 		t.Fatalf("no launch; stderr %q", errb.String())
 	}
@@ -209,11 +196,9 @@ func (e *leftEnv) assertCostFromCreate(t *testing.T, end ledgerLine) {
 func (e *leftEnv) sweep(t *testing.T, dry bool) {
 	t.Helper()
 	var out bytes.Buffer
-	within(t, func() {
-		if err := remote.Sweep(context.Background(), e.eff, dry, "left-rails", false, &out); err != nil {
-			t.Error(err)
-		}
-	})
+	if err := remote.Sweep(context.Background(), e.eff, dry, "left-rails", false, &out); err != nil {
+		t.Error(err)
+	}
 }
 
 // nextCheck is the cap check of the next job on this host.
@@ -222,14 +207,12 @@ func (e *leftEnv) nextCheck(t *testing.T) {
 	var errb bytes.Buffer
 	j := &remote.Job{Type: "left-rails", P: &run.Prepared{Eff: e.eff}, Core: e.core, Prov: e.stub, Stderr: &errb,
 		Spec: &provider.JobSpec{Name: "bitc-next", Expiry: time.Now().Add(time.Hour)}}
-	within(t, func() {
-		release, err := Check(context.Background(), j)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		release()
-	})
+	release, err := Check(context.Background(), j)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	release()
 }
 
 // expire moves every reservation's expiry into the past and leaves its other fields as they are.
@@ -345,11 +328,7 @@ func TestSweptOrphanEndCarriesTheJobsExitWord(t *testing.T) {
 			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 				t.Error(err)
 			}
-			select {
-			case <-got:
-			case <-time.After(5 * time.Second):
-				t.Error("the signal did not arrive")
-			}
+			<-got
 			signal.Stop(got) // returns once the signal reached every registration
 			return provider.Result{Began: true}, context.Canceled
 		}},
@@ -376,11 +355,9 @@ func TestCapCheckThatRefusesStillEndsTheOrphanItDeleted(t *testing.T) {
 	var errb bytes.Buffer
 	j := &remote.Job{Type: "left-rails", P: &run.Prepared{Eff: e.eff}, Core: e.core, Prov: e.stub, Stderr: &errb,
 		Spec: &provider.JobSpec{Name: "bitc-next", Expiry: time.Now().Add(time.Hour)}}
-	within(t, func() {
-		if _, err := Check(context.Background(), j); err == nil {
-			t.Error("want a refusal at max_live 0")
-		}
-	})
+	if _, err := Check(context.Background(), j); err == nil {
+		t.Error("want a refusal at max_live 0")
+	}
 	e.assertOneEnd(t)
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"slices"
@@ -40,6 +41,7 @@ type leftStub struct {
 	deleteBound              []time.Duration // time left on each delete's own limit; 0 means it has none
 	lookCtx                  []error
 	prefixes                 [][]string
+	refusedWith              error // the error of a refused delete; nil: the plain refusal
 }
 
 func (s *leftStub) Info() provider.Info {
@@ -79,6 +81,9 @@ func (s *leftStub) Teardown(ctx context.Context, _ string) error {
 		if s.echoKey {
 			return errors.New(refusal + " for " + s.bearer)
 		}
+		if s.refusedWith != nil {
+			return s.refusedWith
+		}
 		return errors.New(refusal)
 	}
 	return nil
@@ -100,24 +105,10 @@ type leftRun struct {
 	stderr  string
 	ends    []string
 	orphans int
+	waits   []time.Duration // the waits asked for between the deletes; none is slept
 }
 
-// within fails the test when fn has not ended in time: every test here has an end of its own.
-func within(t *testing.T, fn func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn()
-	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("did not end")
-	}
-}
-
-// walkLeft runs one job over stub through Walk, with the rails stubbed and waits of nearly nothing.
+// walkLeft runs one job over stub through Walk, with the rails stubbed and no wait slept.
 func walkLeft(t *testing.T, ctx context.Context, stub *leftStub, level string) *leftRun {
 	t.Helper()
 	if stub.typ == "" {
@@ -137,9 +128,9 @@ func walkLeft(t *testing.T, ctx context.Context, stub *leftStub, level string) *
 	p.Pool.Remote = &config.PoolRemote{}
 	p.Pool.RemoteTimeout = time.Hour
 
-	oPre, oTr, oRails, oEnd, oFail, oLaunch, oWaits := Preflight, Transport, Rails, OnEnd, OnFailure, OnLaunch, teardownWaits
+	oPre, oTr, oRails, oEnd, oFail, oLaunch, oSleep := Preflight, Transport, Rails, OnEnd, OnFailure, OnLaunch, TeardownSleep
 	defer func() {
-		Preflight, Transport, Rails, OnEnd, OnFailure, OnLaunch, teardownWaits = oPre, oTr, oRails, oEnd, oFail, oLaunch, oWaits
+		Preflight, Transport, Rails, OnEnd, OnFailure, OnLaunch, TeardownSleep = oPre, oTr, oRails, oEnd, oFail, oLaunch, oSleep
 	}()
 	r := &leftRun{}
 	Preflight = func(context.Context, *Job) error { return nil }
@@ -152,10 +143,13 @@ func walkLeft(t *testing.T, ctx context.Context, stub *leftStub, level string) *
 	}
 	OnEnd = func(_ *Job, outcome string) { r.ends = append(r.ends, outcome) }
 	OnFailure, OnLaunch = nil, nil
-	teardownWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}
-	within(t, func() {
-		r.oc, r.handled, _ = Walk(ctx, run.Invocation{Stdout: &out}, p, stub.typ, &errb)
-	})
+	TeardownSleep = func(d time.Duration) { r.waits = append(r.waits, d) }
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	r.oc, r.handled, _ = Walk(ctx, run.Invocation{Stdout: null}, p, stub.typ, &errb)
 	r.stderr = errb.String()
 	return r
 }
@@ -444,11 +438,7 @@ func TestSignalDuringTheWaitsStartsNothingAndTheDeleteGoesOn(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		select { // delivered to every registration, the job's too
-		case <-got:
-		case <-time.After(5 * time.Second):
-			t.Error("the signal did not arrive")
-		}
+		<-got // Stop, deferred, returns once the signal reached every registration, the job's too
 	}
 	r := walkLeft(t, context.Background(), stub, "info")
 	if stub.deletes != 3 || stub.launches != 1 {
@@ -467,11 +457,7 @@ func TestInterruptedJobThatLeavesTheResourceKeepsItsCode(t *testing.T) {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 			t.Error(err)
 		}
-		select {
-		case <-got:
-		case <-time.After(5 * time.Second):
-			t.Error("the signal did not arrive")
-		}
+		<-got
 		signal.Stop(got) // returns once the signal reached every registration
 		return provider.Result{Began: true}, context.Canceled
 	}}
@@ -507,6 +493,144 @@ func TestWithoutAnOrphanTheEndIsWrittenAtOnce(t *testing.T) {
 	r := walkLeft(t, context.Background(), stub, "info")
 	if !slices.Equal(r.ends, []string{"0"}) || r.oc.Code != 69 || len(loudLines(r.stderr)) != 1 {
 		t.Fatalf("ends %v code %d stderr %q, want one end, 69 and the loud line", r.ends, r.oc.Code, r.stderr)
+	}
+}
+
+func TestFirstDeleteRefusedWith429ThenAcceptedKeepsTheCommandsCode(t *testing.T) {
+	old := OnLeft
+	defer func() { OnLeft = old }()
+	left := 0
+	OnLeft = func(*Job, string) { left++ }
+	stub := &leftStub{scriptProvider: scriptProvider{exit: 3}, refuse: 1}
+	r := walkLeft(t, context.Background(), stub, "info")
+	assertGone(t, r, 3) // no loud line, Orphan not called, one ledger end
+	if left != 0 {
+		t.Errorf("OnLeft called %d times for a resource that is gone", left)
+	}
+	if n := refusalNotes("left", r.stderr); len(n) != 1 || stub.deletes != 2 {
+		t.Errorf("%d refusal lines %d deletes, want 1 and 2; stderr %q", len(n), stub.deletes, r.stderr)
+	}
+}
+
+func TestListRefusedWith429IsNotConfirmedAndTriedAgain(t *testing.T) {
+	stub := &leftStub{look: func(n int, _ provider.Resource) ([]provider.Resource, error) {
+		if n == 1 {
+			return nil, &provider.ErrTransient{Why: "cannot list live resources (HTTP 429)"}
+		}
+		return nil, nil
+	}}
+	r := walkLeft(t, context.Background(), stub, "info")
+	assertGone(t, r, 0)
+	if stub.deletes != 2 || stub.looks != 2 || strings.Count(r.stderr, "HTTP 429") != 1 {
+		t.Errorf("%d deletes %d looks, want 2 and 2 and one line with the 429; stderr %q", stub.deletes, stub.looks, r.stderr)
+	}
+}
+
+// drawing fixes the random part of the waits.
+func drawing(t *testing.T, v float64) {
+	t.Helper()
+	old := teardownRand
+	t.Cleanup(func() { teardownRand = old })
+	teardownRand = func() float64 { return v }
+}
+
+// waits are the wait after try i with the smallest, the middle and the largest random part.
+func waits(t *testing.T, i int, err error) (low, mid, high time.Duration) {
+	t.Helper()
+	drawing(t, 0)
+	low = teardownWait(i, err)
+	drawing(t, 0.5)
+	mid = teardownWait(i, err)
+	drawing(t, math.Nextafter(1, 0))
+	return low, mid, teardownWait(i, err)
+}
+
+// assertWaits: the wait is base and up to half of it more.
+func assertWaits(t *testing.T, i int, err error, base time.Duration) {
+	t.Helper()
+	low, mid, high := waits(t, i, err)
+	if low != base || mid != base+base/4 || high <= mid || high > base+base/2 {
+		t.Errorf("wait %d (%v): %v, %v, %v; want %v, %v and at most %v", i, err, low, mid, high, base, base+base/4, base+base/2)
+	}
+}
+
+func TestEachWaitIsTheListedOneAndUpToHalfMore(t *testing.T) {
+	var shortest time.Duration
+	for i, w := range teardownWaits {
+		assertWaits(t, i, errors.New("HTTP 500"), w)
+		assertWaits(t, i, &provider.ErrTransient{Why: "HTTP 429, no usable Retry-After"}, w)
+		low, _, _ := waits(t, i, nil)
+		shortest += low
+	}
+	// The API counts requests by the minute: the tries must reach past one such window.
+	if shortest <= time.Minute {
+		t.Errorf("the shortest waits add up to %v, want more than a minute", shortest)
+	}
+}
+
+func TestRetryAfterIsTheWaitAndUpToHalfMoreCappedAt90s(t *testing.T) {
+	for i, listed := range teardownWaits {
+		// a shorter one than the listed wait does not count: six answers of 1 s would use up the tries
+		assertWaits(t, i, &provider.ErrTransient{Why: "x", After: time.Second}, listed)
+		assertWaits(t, i, &provider.ErrTransient{Why: "x", After: 7 * time.Second}, max(listed, 7*time.Second))
+		assertWaits(t, i, fmt.Errorf("the list: %w", &provider.ErrTransient{Why: "x", After: 7 * time.Second}), max(listed, 7*time.Second))
+		assertWaits(t, i, &provider.ErrTransient{Why: "x", After: time.Hour}, 90*time.Second)
+	}
+}
+
+// removeWith runs the delete after a job over stub and returns what it printed and the waits it
+// asked for. No wait is slept.
+func removeWith(t *testing.T, stub *leftStub) (string, []time.Duration) {
+	t.Helper()
+	old := TeardownSleep
+	defer func() { TeardownSleep = old }()
+	var asked []time.Duration
+	TeardownSleep = func(d time.Duration) { asked = append(asked, d) }
+	var out, errb bytes.Buffer
+	j := testJob(t, stub, &out, &errb)
+	j.removeAfterJob(provider.Handle{ID: "r1"})
+	return errb.String(), asked
+}
+
+func TestSixTriesWithTheListedWaitsBetweenThem(t *testing.T) {
+	drawing(t, 0)
+	r := walkLeft(t, context.Background(), &leftStub{refuse: -1}, "info")
+	if !slices.Equal(r.waits, teardownWaits) {
+		t.Fatalf("waits %v, want %v", r.waits, teardownWaits)
+	}
+}
+
+// Jobs that ended together must not ask again on the same seconds. The line names the wait taken.
+func TestTwoJobsWithDifferentDrawsDoNotWaitTheSame(t *testing.T) {
+	for _, c := range []struct {
+		draw float64
+		wait time.Duration
+		says string
+	}{{0.1, 2100 * time.Millisecond, "trying again in 2s"}, {0.9, 2900 * time.Millisecond, "trying again in 3s"}} {
+		drawing(t, c.draw)
+		got, asked := removeWith(t, &leftStub{refuse: 1})
+		if !slices.Equal(asked, []time.Duration{c.wait}) || !strings.Contains(got, c.says) {
+			t.Errorf("draw %v: waits %v, stderr %q, want %v and %q", c.draw, asked, got, c.wait, c.says)
+		}
+	}
+}
+
+func TestA429OnTheDeleteOrTheListWaitsAsItAsks(t *testing.T) {
+	drawing(t, 0)
+	asks := &provider.ErrTransient{Why: "HTTP 429", After: 7 * time.Second}
+	for name, stub := range map[string]*leftStub{
+		"delete": {refuse: 1, refusedWith: asks},
+		"list": {look: func(n int, _ provider.Resource) ([]provider.Resource, error) {
+			if n == 1 {
+				return nil, asks
+			}
+			return nil, nil
+		}},
+	} {
+		got, asked := removeWith(t, stub)
+		if !slices.Equal(asked, []time.Duration{7 * time.Second}) || !strings.Contains(got, "trying again in 7s") {
+			t.Errorf("%s: waits %v, stderr %q", name, asked, got)
+		}
 	}
 }
 

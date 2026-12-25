@@ -229,7 +229,11 @@ type Provider interface {
 type ErrIneligible struct{ Why string }
 
 // ErrTransient: capacity, 429/5xx, network, cap, max_live.
-type ErrTransient struct{ Why string }
+type ErrTransient struct {
+	Why string
+	// After is how long the API asked to be left alone (a 429's Retry-After); 0: it did not say.
+	After time.Duration
+}
 
 // ErrUnavailable: auth, no balance, account disabled. Local marks a cause on this host (missing
 // credentials, an unusable accounting dir): it never pauses the provider (spec 8.3 breaker).

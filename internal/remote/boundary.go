@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"time"
@@ -48,8 +49,31 @@ func (j *Job) boundary() provider.Boundary {
 // teardownWaits are the growing waits between the tries to delete a job's resource.
 var teardownWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
 
+// TeardownSleep waits between two tries to delete; tests record the wait asked for instead.
+var TeardownSleep = time.Sleep
+
+// teardownRand draws the random part of a wait, in [0,1); tests set it.
+var teardownRand = rand.Float64 //nolint:gosec // spreads retries apart, not a secret
+
+// retryAfterMax is the longest a 429's Retry-After is followed: an hour's or a day's window must
+// not hold a job that long.
+const retryAfterMax = 90 * time.Second
+
+// teardownWait is the wait after try i: teardownWaits[i], or what the refusal asks for when that is
+// longer (a 429's Retry-After, at most retryAfterMax; a short one must not use up the tries within
+// one rate limit window), and a random part of up to half of it, so that jobs which ended together
+// do not ask again on the same seconds.
+func teardownWait(i int, refusal error) time.Duration {
+	w := teardownWaits[i]
+	var tr *provider.ErrTransient
+	if errors.As(refusal, &tr) {
+		w = max(w, min(tr.After, retryAfterMax))
+	}
+	return w + time.Duration(teardownRand()*float64(w)/2)
+}
+
 // removeAfterJob deletes the job's resource and makes sure it is gone (spec 8.3): a delete that was
-// refused, or not confirmed, is tried again after each of teardownWaits. When the resource is still
+// refused, or not confirmed, is tried again after the teardownWait. When the resource is still
 // not confirmed gone after the last one, j.left is set, the reservation is kept as an orphan for the
 // sweep, and one line, printed under BITC_LOG=quiet too, says that it may go on costing money.
 func (j *Job) removeAfterJob(h provider.Handle) {
@@ -63,8 +87,9 @@ func (j *Job) removeAfterJob(h provider.Handle) {
 			j.Note("%s: not deleted: %s", h.ID, why)
 			break
 		}
-		j.Note("%s: not deleted: %s; trying again in %s", h.ID, why, teardownWaits[try])
-		time.Sleep(j.P.Eff.Scale(teardownWaits[try]))
+		wait := teardownWait(try, err)
+		j.Note("%s: not deleted: %s; trying again in %s", h.ID, why, wait.Round(time.Second))
+		TeardownSleep(j.P.Eff.Scale(wait))
 	}
 	j.left = true
 	if j.Orphan != nil {

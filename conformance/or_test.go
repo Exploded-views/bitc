@@ -565,6 +565,32 @@ func TestMS1_SecondSignalDuringTeardownIsAbsorbed(t *testing.T) {
 	}
 }
 
+// Spec 8.3: a delete the API refuses with 429 after the job is sent again. The job keeps its own
+// exit code, the pod is gone, one line names the limits and the ledger has its one end.
+func TestMS1_DeleteRefusedWith429IsSentAgain(t *testing.T) {
+	h := harness.New(t)
+	f, _ := rpRepo(t, h, "")
+	f.Behave("delete-429")
+	r := h.Run("run", "heavy", "--", "sh", "-c", "exit 3")
+	const refused = `HTTP 429 (RateLimit "minute";r=0;t=12; RateLimit-Policy "minute";q=60;w=60)`
+	if r.Code != 3 || strings.Count(r.Stderr, "not deleted: ") != 1 || !strings.Contains(r.Stderr, refused) ||
+		strings.Contains(r.Stderr, "NOT confirmed deleted") {
+		t.Fatalf("%+v", r)
+	}
+	if calls(f, "DELETE /v2/pods/pod1") != 2 || len(f.Live()) != 0 {
+		t.Fatalf("live %v calls %v", f.Live(), f.Calls())
+	}
+	ends := 0
+	for _, l := range lines(t, filepath.Join(h.Root, "account", "remote", "runpod", "ledger.jsonl")) {
+		if strings.Contains(l, `"event":"end"`) && strings.Contains(l, `"exit":"3"`) {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("%d ledger ends, want 1", ends)
+	}
+}
+
 // A signal during the wait before the create retry ends the call at once: 143, no second create.
 func TestMS2_SignalDuringCreateRetryWaitIsPrompt(t *testing.T) {
 	h := harness.New(t)

@@ -793,7 +793,10 @@ reservation while its name is unlisted.
 
 **Delete after the job.** The delete that ends a job is checked. A refused delete is tried again
 after 2, 5, 10, 20 and 30 s (six tries), each with its own 10 s bound and none tied to the job's
-context, so a cancelled job deletes its resource too. After an accepted delete bitc lists its own
+context, so a cancelled job deletes its resource too. After a 429 with a `Retry-After` of whole
+seconds (RunPod), that time is the wait when it is longer, at most 90 s, and the line names the answer's
+`RateLimit` and `RateLimit-Policy`. Each wait has a random part of up to half of it added, so that
+jobs which ended together do not ask again on the same seconds. After an accepted delete bitc lists its own
 name prefix once: an entry with that id in a state other than `gone`, or a list that cannot be
 read, counts as not deleted and the delete is tried again. A fixed-capacity provider (`ssh`) has no
 such look: an accepted delete ends it. Every refusal is one line. A signal during the waits is

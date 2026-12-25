@@ -10,8 +10,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The delete of a remote resource after its job is now checked. A refused delete is tried again after 2,
-  5, 10, 20 and 30 s, and an accepted one is confirmed against the provider's list (not on `ssh`, whose
-  slots stay). When the resource is still not confirmed gone, bitc says on stderr, under `BITC_LOG=quiet`
+  5, 10, 20 and 30 s (after a RunPod 429 as long as its `Retry-After` says when that is longer, at most
+  90 s), each wait with a random part of up to half of it added, and an accepted one is confirmed against
+  the provider's list (not on `ssh`, whose slots stay). When the resource is still not confirmed gone, bitc says on stderr, under `BITC_LOG=quiet`
   too, that it may go on costing money and until when at most, and keeps its reservation so that
   `bitc sweep` or the next launch deletes it at once. A command that passed then ends 69 instead of 0.
   The ledger's `end` line is written when the resource is confirmed gone or its expiry passes. The
