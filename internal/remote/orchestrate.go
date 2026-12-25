@@ -145,7 +145,9 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 			}
 		}
 	}
+	watched := make(chan struct{})
 	exit.Go(func() {
+		defer close(watched)
 		select {
 		case s := <-j.sigs:
 			j.noteSignal(s)
@@ -156,6 +158,8 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 	interrupted := func() error { return j.interruption(parent) }
 	defer func() { // a signal wins over whatever failure it caused (cancelled requests)
 		if err != nil {
+			cancel()
+			<-watched // it may have taken a signal that it has not noted yet
 			if ie := interrupted(); ie != nil {
 				code, err = 0, ie
 			}
