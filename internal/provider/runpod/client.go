@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -87,16 +85,6 @@ func headerText(s string) string {
 		return r
 	}, s)
 	return s[:min(len(s), 200)]
-}
-
-// retryAfter reads a Retry-After of whole seconds, 0 for anything else. A number too large for 32
-// bits counts as the largest one, which also keeps the Duration from overflowing.
-func retryAfter(s string) time.Duration {
-	n, err := strconv.ParseUint(s, 10, 32)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return 0
-	}
-	return time.Duration(n) * time.Second
 }
 
 // mapHTTP: 2xx ok; 400 with capacity text transient; other 400/422 ineligible; 401/402/403

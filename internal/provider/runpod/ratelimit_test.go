@@ -57,15 +57,15 @@ func TestOnlyA429NamesTheLimits(t *testing.T) {
 	}
 }
 
-func TestRetryAfterCountsOnlyAsAWholeNumberOfSeconds(t *testing.T) {
+func TestRetryAfterIsSecondsOrADateToCome(t *testing.T) {
 	for in, want := range map[string]time.Duration{"7": 7 * time.Second, "3600": time.Hour, "": 0, "soon": 0, "-1": 0, "1.5": 0,
-		"Fri, 25 Dec 2026 10:00:00 GMT": 0} {
+		"Mon, 01 Jan 2001 10:00:00 GMT": 0} {
 		if got := retryAfter(in); got != want {
 			t.Errorf("%q: %v, want %v", in, got, want)
 		}
 	}
-	if got := retryAfter("99999999999999999999"); got <= time.Hour { // too long is still long, not missing
-		t.Errorf("a huge value: %v", got)
+	if got := retryAfter("Fri, 01 Jan 2100 10:00:00 GMT"); got <= time.Hour {
+		t.Errorf("a date far ahead: %v", got)
 	}
 }
 
