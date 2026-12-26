@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `end` lines in `history.jsonl` now carry `peak_rss_kb`, the job command's peak memory in KiB, to
+  help pick pod sizes and local reservations. It is the largest single process that was waited for,
+  not the sum of the job's processes, and on Linux it is never below the peak bitc had itself reached
+  when it started the command. A job ended by a signal (its time limit, a cancel, the OOM killer) may
+  read too low. The field is left out for container pools, for commands that could not start, on an
+  `ssh` host when the job was killed at its time limit or ended 127 or 69, and whenever the figure is
+  unknown
+  ([#139](https://github.com/Exploded-views/bitc/issues/139)).
+
+### Changed
+
+- `--local` and `BITC_PROVIDER=local` need a pool whose providers include `local`; on any other pool
+  bitc exits 64 and says what to do instead: leave the flag or the variable out, or use a pool that
+  lists `local`. `bitc config hook-env` does the same while the variable is set.
+
 ### Fixed
 
 - The agent's removal of `~/.ssh` after a code fetch now follows symlinks before it decides: a

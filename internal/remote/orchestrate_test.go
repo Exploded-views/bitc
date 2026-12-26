@@ -32,6 +32,8 @@ type scriptProvider struct {
 	k         []byte
 	watchExit *int   // what Watch reports when it read the exit from state.json
 	why       string // Result.Why of that path
+	peak      *int64 // the peak result.json carries, signed; nil for none
+	forgePeak bool   // change the peak after it is signed
 }
 
 func (s *scriptProvider) Info() provider.Info {
@@ -63,6 +65,13 @@ func (s *scriptProvider) Output(_ context.Context, _ provider.Handle, st provide
 		if s.forge {
 			rf.Exit = 0
 		}
+		if s.peak != nil {
+			rf = agent.SignPeak(s.k, rf, s.peak)
+			if s.forgePeak {
+				v := *s.peak + 1
+				rf.PeakRSSKB = &v
+			}
+		}
 		b, _ := json.Marshal(rf)
 		_, _ = w.Write(b)
 	}
@@ -91,6 +100,49 @@ func TestOutputCompletionAndVerification(t *testing.T) {
 	j = testJob(t, sp, &out, &errb)
 	if _, began, err := Orchestrate(context.Background(), j); err == nil || !began || !strings.Contains(err.Error(), "result failed verification") {
 		t.Fatal(err)
+	}
+}
+
+// peakRun runs a job that exits 3 over sp and returns its history's start and end lines and stderr.
+func peakRun(t *testing.T, sp *scriptProvider) (start, end, stderr string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	j := testJob(t, sp, &out, &errb)
+	code, began, err := Orchestrate(context.Background(), j)
+	if err != nil || !began || code != 3 {
+		t.Fatalf("code=%d began=%v err=%v", code, began, err)
+	}
+	b, err := os.ReadFile(j.P.Layout.History())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"event":"start"`) || !strings.Contains(lines[1], `"event":"end"`) {
+		t.Fatalf("history: %s", b)
+	}
+	return lines[0], lines[1], errb.String()
+}
+
+func TestAGoodPeakRSSReachesTheEndEvent(t *testing.T) {
+	peak := int64(2048)
+	start, end, _ := peakRun(t, &scriptProvider{streamed: "x\n", full: "x\n", exit: 3, peak: &peak})
+	if !strings.Contains(end, `"peak_rss_kb":2048`) {
+		t.Errorf("end lacks the peak: %s", end)
+	}
+	if strings.Contains(start, "peak_rss_kb") {
+		t.Errorf("start has a peak: %s", start)
+	}
+}
+
+// A forged peak is left out without a word, and the job's exit code stands.
+func TestAForgedPeakRSSIsLeftOutAndTheJobStands(t *testing.T) {
+	peak := int64(2048)
+	_, end, stderr := peakRun(t, &scriptProvider{streamed: "x\n", full: "x\n", exit: 3, peak: &peak, forgePeak: true})
+	if strings.Contains(end, "peak_rss_kb") {
+		t.Errorf("a forged peak was recorded: %s", end)
+	}
+	if strings.Contains(stderr, "peak") {
+		t.Errorf("a line about the peak: %q", stderr)
 	}
 }
 

@@ -46,6 +46,7 @@ type ExecResult struct {
 	TimedOut    bool           // the time limit ended the command (Code is exit.TimedOut)
 	Interrupted syscall.Signal // the signal bitc received, 0 if none
 	StartErr    error          // the command could not start (Code 126 or 127), or bitc could not record it (Code 69)
+	PeakRSSKB   *int64         // the command's peak resident set in KiB; nil when unknown or the command did not run
 }
 
 func isTTY(f *os.File) bool {
@@ -241,7 +242,7 @@ func Exec(ctx context.Context, s ExecSpec) (ExecResult, error) {
 				perr := &fs.PathError{Op: "fork/exec", Path: resolved.Path, Err: execErr}
 				return ExecResult{Code: startCode(perr), StartErr: perr}, nil
 			}
-			res := ExecResult{Code: codeOf(err, cmd.ProcessState), Interrupted: received}
+			res := ExecResult{Code: codeOf(err, cmd.ProcessState), Interrupted: received, PeakRSSKB: proc.PeakRSSKiB(cmd.ProcessState)}
 			if !tty {
 				reapStragglers(pgid, s.Grace)
 			}
