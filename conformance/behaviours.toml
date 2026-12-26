@@ -198,6 +198,7 @@ rows = [
   { id = "Q4", task = "1.2b", changed = "config-78", test = "TestQ4_UnknownProviderTypeIsConfigError", desc = "an unknown provider type or a malformed provider section is a config error (78)" },
   { id = "Q5", task = "1.1", dropped = "no separate remote entry point; run's usage is P2", desc = "the remote runner's own usage line" },
   { id = "Q6", task = "2.6a", ported = "TestQ6_RemoteJobsTakeNoLocalSlot", desc = "a remote job takes no slot, group unit or priority ticket; two jobs of one pool run at once" },
+  { id = "Q7", task = "2.1a", ported = "TestQ7_ForcedLocalOnARemoteOnlyPoolIs64", desc = "--local or BITC_PROVIDER=local on a pool with no local provider (none listed, or taken away by providers_exclude) is 64 naming the pool's providers and what to do instead; nothing runs on this host" },
 
   # RR: remote preflight, fallback, secrets
   { id = "RR1", task = "2.1a", ported = "TestRR1_FallbackNoteThenLocalWithAFreshWait", desc = "a failure before any remote resource exists prints one 'running <pool> locally: <why>' note and runs locally with a fresh wait" },

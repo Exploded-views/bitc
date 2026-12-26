@@ -228,6 +228,21 @@ func TestDK2_ExitStatusStreamsAndDirectoryAreTheCommands(t *testing.T) {
 	}
 }
 
+// The process bitc waits for is the docker CLI, not the job: its memory is not recorded.
+func TestDK2_ContainerHistoryHasNoPeakRSS(t *testing.T) {
+	h := harness.New(t)
+	h.FakeDocker()
+	h.HostConfig(dkPool)
+	r := h.Run("run", "box", "--", "true")
+	hs := history(t, h)
+	if r.Code != 0 || len(hs) != 2 || hs[1].Event != "end" {
+		t.Fatalf("%+v %+v", r, hs)
+	}
+	if b := string(must(os.ReadFile(filepath.Join(h.State, "history.jsonl")))); strings.Contains(b, "peak_rss_kb") {
+		t.Fatalf("a container run has a peak: %s", b)
+	}
+}
+
 func TestDK3_TimeLimitRemovesTheContainer(t *testing.T) {
 	h := harness.New(t)
 	fd := h.FakeDocker()

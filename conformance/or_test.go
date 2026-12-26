@@ -483,6 +483,22 @@ func TestH4_RemoteHistoryNamesResourceAndCommit(t *testing.T) {
 	}
 }
 
+func TestH4_RemoteHistoryHasPeakRSS(t *testing.T) {
+	h := harness.New(t)
+	rpRepo(t, h, "")
+	r := h.Run("run", "heavy", "--", "echo", "x")
+	hs := history(t, h)
+	if len(hs) != 2 || hs[0].Event != "start" || hs[1].Event != "end" || hs[1].Provider != "runpod" {
+		t.Fatalf("%+v %+v", r, hs)
+	}
+	if hs[0].PeakRSSKB != nil {
+		t.Errorf("start has a peak: %d", *hs[0].PeakRSSKB)
+	}
+	if p := hs[1].PeakRSSKB; p == nil || *p <= 0 {
+		t.Errorf("end has no positive peak: %v", p)
+	}
+}
+
 func TestRR12_APIKeyNeverInBitcsSinksOrArgv(t *testing.T) {
 	h := harness.New(t)
 	f, _ := rpRepo(t, h, "")

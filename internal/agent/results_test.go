@@ -75,7 +75,7 @@ func TestFinishWritesVerifiableResult(t *testing.T) {
 	o.Close()
 	e, _ := r.Create("err.log")
 	e.Close()
-	rf, err := r.Finish(k, 4, t.TempDir(), nil)
+	rf, err := r.Finish(k, 4, t.TempDir(), nil, nil)
 	if err != nil || rf.Exit != 4 || rf.OutBytes != 6 {
 		t.Fatal(rf, err)
 	}

@@ -29,7 +29,7 @@ func hostMain(args []string) int {
 	core := &config.Provider{Type: "stub", NamePrefix: "bitc", APIKey: "sk-test-key-1", DailyUSD: 5_000_000, MaxLive: 2,
 		LaunchWait: time.Minute, StartTimeout: 2 * time.Minute, Breaker: config.Breaker{Failures: 3, Window: time.Hour},
 		FallbackUntil: "resource", FallbackCap: "attach",
-		Plugin:   &config.PluginPin{Path: bin, SHA256: sum, SecretFiles: map[string]string{}},
+		Plugin:   &config.PluginPin{Path: bin, SHA256: sum, EnvPass: []string{"STUB_HELLO_FAULT"}, SecretFiles: map[string]string{}},
 		Sizes:    map[string]config.Micros{"cpu8": 600_000},
 		SizesRaw: map[string]any{"cpu8": map[string]any{"usd_per_hour": 0.6}},
 		Raw:      map[string]any{"region": "eu"}}
@@ -40,6 +40,7 @@ func hostMain(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	p.bounds = rigBounds(nil)
 	if err := p.Start(context.Background(), provider.Runtime{Red: redact.New(), Stderr: os.Stderr}); err != nil {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
@@ -52,6 +53,7 @@ func hostMain(args []string) int {
 // Linux, the shim's lifeline (or kqueue on the bitc pid) on darwin. The whole group goes, shim
 // included.
 func TestAPluginDiesWithItsSigkilledBitc(t *testing.T) {
+	t.Setenv("STUB_HELLO_FAULT", slowHello) // a loaded host: the start is not what this test judges
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bitc-provider-stub")
 	b, err := os.ReadFile(stubBin)

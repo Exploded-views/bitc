@@ -79,7 +79,8 @@ bitc run [--detach] [--name N] [--log PATH] [--wait DUR] [--timeout DUR] [--unit
 - `--wait` may only shorten the pool's wait. `--timeout` may only shorten the pool's `timeout`,
   or sets one where the pool has none; a longer value is not an error, the pool's wins (zero or a
   malformed value: 64). `--timeout` limits a local run only (6.4): a run that goes to a remote
-  provider ignores it (the limit there is `remote_limits.timeout`, 8.2). `--local` forces `local`.
+  provider ignores it (the limit there is `remote_limits.timeout`, 8.2). `--local` (or
+  `BITC_PROVIDER=local`) forces `local`, which the pool's effective list must include (else 64).
   `--provider P`: P must be a remote provider in the pool's effective list (else 64); the list
   becomes `[P]` plus `local` if listed; eligibility, cap and breaker still apply. `--artifacts`: a
   subset of the declared ones.
@@ -176,7 +177,7 @@ record (a job a legacy launcher started, 12): legacy J8/J9 apply, so the last li
 | Code | Meaning | Caller should |
 | --- | --- | --- |
 | command's own (`128+N` if killed by signal N) | the command ran, locally or remotely | treat as the real result |
-| 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; uncreatable detached log | fix the call |
+| 64 `EX_USAGE` | bad arguments or malformed `BITC_*` value; unknown/invalid pool; group used as a pool; refused by policy; `--provider` not allowed; `--local` or `BITC_PROVIDER=local` on a pool with no local provider; uncreatable detached log | fix the call |
 | 66 `EX_NOINPUT` | `wait`/`logs`/`cancel`: no such job | check the name |
 | 69 `EX_UNAVAILABLE` | not Linux or macOS; a Linux-only feature in the macOS build; hook could not start, timed out, printed unparsable output or exited with an unlisted code; a container pool's runtime CLI is not on PATH, or docker failed before the container existed (6.4); no provider left and the last was unusable (a remote-only pool's job not eligible for remote, 8.2); a remote job's own setup step failed by itself (15.9); `cancel` cannot read or update the job's `status.json`; a detached supervisor cannot mark its job running; internal error (a bitc bug) | do not retry blindly |
 | 75 `EX_TEMPFAIL` | starved; hook exited 75; remote infrastructure failure after start; no provider left after a transient failure | wait and retry |
@@ -268,7 +269,7 @@ only (repo: 78). **narrowable**: others may only narrow it (widening: 78 in a fi
 | `[defaults] wait`, `pools.<p>.wait` | host, narrow=min | repo `wait`, `--wait` | minimum |
 | `pools.<p>.timeout` (a duration above 0; unset: no limit) | host, narrow=min | `--timeout` (a local run only) | minimum, unset counting as infinite |
 | `pools.<p>.container` (`image`, `runtime`, `mounts`, `cpus`, `memory`; 6.4) | host | — (a repo file: 78) | — |
-| `pools.<p>.providers` | host, narrow=exclude | repo `providers_exclude`, `BITC_PROVIDER=local`, `--local`, `--provider` | host order; removals only |
+| `pools.<p>.providers` | host, narrow=exclude | repo `providers_exclude`, `BITC_PROVIDER=local`, `--local`, `--provider` | host order; removals only: forcing `local` on a pool whose list lacks it is 64 |
 | `pools.<p>.remote_limits.timeout` | host, narrow=min | repo `[pools.<p>.remote] timeout` | minimum |
 | `[remote_limits]`, `pools.<p>.remote_limits.size`, `[providers.*]`, `[compat]`, `[[repos]]`, `[test]` | host | — | — |
 | `providers.<t>.fallback_until` | host, narrow=boundary | — (a repo file, env or flag: 78; a repo file's line is `providers.<t>.fallback_until: host-only key`) | host value, never later than the provider's declaration |
@@ -342,7 +343,7 @@ setup and a root service. CI runs `bitc config check` on both.
 ### 5.6 Environment overrides (complete)
 
 `BITC_DIR` (state dir; never moves accounting), `BITC_CONFIG` (host file), `BITC_POLL` (≥ 100ms),
-`BITC_PROVIDER=local` (the only value), `BITC_ARTIFACTS` (comma list, subset of the declared paths;
+`BITC_PROVIDER=local` (the only value; 64 on a pool with no `local` provider), `BITC_ARTIFACTS` (comma list, subset of the declared paths;
 empty = none; trailing `/` stripped), `BITC_LOG` (`info`, `debug`, `quiet`), `BITC_HOLD` (set by
 bitc, 6.6). Values cannot widen host keys; empty means unset; malformed exits 64; other `BITC_*`
 names are ignored. No variable sets `host.experimental_remote` (5.8): only the host file does.
@@ -972,7 +973,10 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
    downloaded to root-only local disk, sha256-verified on that copy (any setup failure prints
    `__BITC_SETUP_FAILED__ <M> <name> <class> <first error line>`, class below), extracted in-process to `/opt/bitc/tools/<name>/` (a single top dir
    stripped; `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, `.tar.xz`/`.txz`, `.tar.zst`/`.tzst` only; modes masked to `0755`, never chowned; device, fifo and hard-link entries refused as `repo`), run only from there, `<dir>/bin` (else `<dir>`) prepended to the job PATH; code fetch
-   with the pinned known hosts; then shred the deploy key, remove `~/.ssh`, unset
+   with the pinned known hosts; then shred the deploy key, remove `~/.ssh` (only in the worker's
+   own sandbox, judged on the resolved path: a pod's `/root`, or an ssh slot's home. The agent
+   command, `bitc __agent`, takes the machine it runs on for a pod: started by hand as root with
+   the spec of a job that fetches over ssh, it removes `/root/.ssh` there), unset
    `GIT_SSH_COMMAND` **before any repo code or step runs**; root steps and services (in order,
    each with a readiness argv and timeout) only with `root_steps`.
 5. **Job user** (unprivileged, remote env): `run_as = "job"` steps, then the command
@@ -987,6 +991,11 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
    `out.log`, `err.log`, `artifacts.tar.gz` (regular files and dirs under declared paths, symlinks
    not followed), `result.json` (`exit`, `out_bytes`, `err_bytes`, `out_sha256`, `err_sha256`,
    `artifacts_sha256`, `mac` = HMAC-SHA256(K, the other fields as canonical JSON)).
+   When the command's peak memory is known (section 9), `result.json` also has `peak_rss_kb` and
+   `peak_mac` = HMAC-SHA256(K, `bitc-peak-v1\n` + `mac` + `\n` + the value in decimal). `mac` does
+   not cover these two fields, so a host that does not know them still verifies the result. A bad
+   peak (unsigned, wrongly signed, not a number, zero or negative) is ignored and never fails the
+   job.
    `state.json` (`phase`, `exit` when ended, `job`, `nonce` M, a per-job monotonic `seq`, `ts`, `mac`)
    is MACed and bound like `result.json`: HMAC-SHA256(K, `bitc-state-v1\n` + the other fields as
    canonical JSON). The host counts a state only if the MAC verifies under K for this job and M and
@@ -1633,7 +1642,7 @@ ACCOUNT/ install-secret (32 bytes; install16 = 16 hex of its sha256),
 
 **History:** `O_APPEND` lines under 4 KiB: `{ts (UTC, ms), event: "start"|"end"|"starved"|
 "fallback"|"reaped", pool, slot, job, pid, nested?, argv: [...], cwd, provider, resource?, sha?,
-wait_ms?, run_ms?, exit?, outcome? (`ok`, `command-failed`, `timed-out`, `interrupted`, ...),
+wait_ms?, run_ms?, peak_rss_kb?, exit?, outcome? (`ok`, `command-failed`, `timed-out`, `interrupted`, ...),
 reason?, head?, tree_clean?}` (the last two on a local run's `start` and `end`, as in
 `result.json`, 4); refusals write nothing; a `reason` over 512 bytes is
 cut there and ends ` [truncated]`; the 4 KiB bound is on the encoded line (JSON escaping
@@ -1644,6 +1653,32 @@ bitc's own short fields (`ts`, `event`, `outcome`, the numbers) are never cut, s
 per file (appends under 4 KiB, temp + rename, or a ticket's in-place write by its owner under
 `admit.lock`); no read-modify-write without the owning lock; every lock attempt non-blocking or
 bounded; no hold-and-wait; lock files never deleted while in use.
+
+**Peak memory:** `peak_rss_kb`, on an `end` line, is an integer in KiB taken from the kernel's
+`ru_maxrss` for the job's command when it was waited for. It is meant for picking pod sizes and
+local reservations. Read it as a ceiling for one process: no single waited-for process of the job
+used more than this.
+
+- It is the largest single process among the command and the descendants that were waited for, not
+  a sum. Processes that run side by side use more together than the figure says.
+- On Linux it is never below the peak that bitc itself had reached when it started the command (on
+  a pod, the agent's peak, after its installs). A small command therefore shows bitc's figure, not
+  its own.
+- Memory of a descendant that nobody waited for is not in it. A job ended by a signal (its time
+  limit, a cancel, the kernel's OOM killer) may for that reason read too low.
+- On a pod or host, setup steps and services are not counted.
+
+The field is left out, never written as 0, when:
+
+- the pool runs the job in a container (bitc waits for the container CLI, not for the job);
+- the command did not run, with two exceptions that can still leave a small figure, that of the
+  process which was to start it: a local run ended by a signal in the instant before that process
+  becomes the command, and an `ssh` host where the job's namespaces could not be joined (exit 1,
+  which cannot be told from the command's own);
+- on an `ssh` host, the agent killed the job at its time limit, or the job ended 127 or 69 (the
+  figure there cannot be told from that of the process which sets up the job's namespaces);
+- the figure is unknown, which for a remote job includes a `result.json` without a valid peak
+  (8.4).
 
 ## 10. Security
 

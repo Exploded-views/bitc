@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Exploded-views/bitc/internal/exit"
+	"github.com/Exploded-views/bitc/internal/proc"
 )
 
 // Options are the agent's environment.
@@ -321,17 +322,19 @@ func Run(ctx context.Context, o Options, s Spec, sec Secrets) int {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, stdout, stderr
 	_ = res.WriteState("begun", nil)
 	mark(MarkBegin)
-	code := runUntil(cctx, cmd, say, func(pid int) {
+	code, peak, killed := runUntil(cctx, cmd, say, func(pid int) {
 		if s.Port == -1 {
 			_ = os.WriteFile(filepath.Join(res.Dir, "job.pid"), []byte(identity(pid)), 0o600)
 		}
 	})
+	_, wrapped := o.System.(cmdFinisher)
+	peak = commandPeak(wrapped, killed, code, peak)
 	if o.AfterCommand != nil {
 		o.AfterCommand()
 	}
 	stdout.Close()
 	stderr.Close()
-	if _, err := res.Finish(k, code, work, s.Artifacts); err != nil {
+	if _, err := res.Finish(k, code, work, s.Artifacts, peak); err != nil {
 		say("results: " + err.Error())
 	}
 	_ = res.WriteState("ended", &code)
@@ -405,7 +408,22 @@ func (l *logTee) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func(pid int)) int {
+// commandPeak is the figure to record for the job's command, given peak, that of the process the
+// agent waited for. When the System rewrote the command (wrapped), that process is a wrapper, and
+// its figure is the command's only if the wrapper lived to wait for it and the command ran: a job
+// the agent killed takes the wrapper with it, and 127 or 69 may be the wrapper saying it could not
+// start the command. A wrapper that cannot join the namespaces ends 1, which is also the commonest
+// failure of a real command: that figure is kept, and the spec says so (section 9).
+func commandPeak(wrapped, killed bool, code int, peak *int64) *int64 {
+	if wrapped && (killed || code == 127 || code == exit.Unavailable) {
+		return nil
+	}
+	return peak
+}
+
+// runUntil runs cmd until it ends or ctx does. It returns the exit code, the peak resident set of
+// the process it waited for, and whether it killed the job.
+func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func(pid int)) (code int, peak *int64, killed bool) {
 	if err := cmd.Start(); err != nil {
 		// the reason (never the env) goes to the job's stderr stream and the agent log, spec 8.4 step 5
 		msg := fmt.Sprintf("bitc agent: cannot start %s: %v", cmd.Args[0], err)
@@ -413,18 +431,18 @@ func runUntil(ctx context.Context, cmd *exec.Cmd, say func(string), started func
 			fmt.Fprintln(cmd.Stderr, msg)
 		}
 		say(msg)
-		return 127
+		return 127, nil, false
 	}
 	started(cmd.Process.Pid)
 	done := make(chan error, 1)
 	exit.Go(func() { done <- cmd.Wait() })
 	select {
 	case err := <-done:
-		return exitCode(err, cmd)
+		return exitCode(err, cmd), proc.PeakRSSKiB(cmd.ProcessState), false
 	case <-ctx.Done():
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
-		return 124
+		return 124, proc.PeakRSSKiB(cmd.ProcessState), true
 	}
 }
 
