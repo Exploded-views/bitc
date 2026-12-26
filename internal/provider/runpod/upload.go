@@ -113,39 +113,87 @@ func (p *Provider) scaled(d time.Duration) time.Duration {
 	return p.scale(d)
 }
 
-// sendCode PUTs the bundle to <results URL>code.bundle with the job's bearer until the pod takes it
-// or until passes. 204 is done; 409 means the pod already has this job's bundle (or no longer takes
-// one), which is done too. A network error or 502/503/504 (the proxy is not ready yet) is retried; any other answer
-// ends it.
-func (p *Provider) sendCode(ctx context.Context, h provider.Handle, u *upload, until time.Time, bearer string) error {
+// codeWait is how long the host goes on sending after it first tried: the agent waits 10 minutes
+// from its boot for the bundle, so a later one is of no use.
+const codeWait = 10 * time.Minute
+
+// sending is one pod's bundle on its way to the pod. Watch makes one try after the other, between its
+// log and status reads, so a pod that is gone, restarted or failed its setup is seen in between.
+type sending struct {
+	up    *upload
+	until time.Time     // no try after this: the start timeout, or codeWait after the first
+	next  time.Time     // when the next try is due
+	pause time.Duration // the last pause (unscaled)
+	last  string        // the last answer that was not an acceptance
+	cut   bool          // the last try was cut off by until
+	from  time.Time     // when the first try was due
+	tries int
+	full  bool // the pod answered 409
+}
+
+// newSending is the bundle's first try at now, with startBy the start timeout.
+func (p *Provider) newSending(up *upload, now, startBy time.Time) *sending {
+	return &sending{up: up, until: minTime(startBy, now.Add(p.scaled(codeWait))), next: now, from: now}
+}
+
+// retryCode reports whether an answer to the PUT says nothing about the bundle, so that it is sent
+// again. 404 is taken to mean that the proxy does not know the new pod yet; the agent answers a wrong
+// bearer the same way, which is why the error at the end names it. 502 to 504 and 520 to 524 are the
+// proxy without an answer from the pod, and 429 asks for a pause. The agent takes one bundle only, so
+// sending it again is safe.
+func retryCode(code int) bool {
+	return code == http.StatusNotFound || code == http.StatusTooManyRequests ||
+		(code >= 502 && code <= 504) || (code >= 520 && code <= 524)
+}
+
+// tryCode makes one PUT of the bundle to <results URL>code.bundle with the job's bearer. done means
+// that the pod has it: 204, or 409 (it already had this job's bundle, or no longer takes one). With
+// neither done nor an error, s.next says when to try again. An error ends the upload.
+func (p *Provider) tryCode(ctx context.Context, h provider.Handle, s *sending, bearer string) (done bool, err error) {
 	if p.http == nil || h.ResultsURL == "" {
-		return fmt.Errorf("no results server to send the code to")
+		return false, fmt.Errorf("no results server to send the code to")
 	}
-	ctx, cancel := context.WithDeadline(ctx, until)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if !time.Now().Before(s.until) {
+		return false, s.late()
+	}
+	tctx, cancel := context.WithDeadline(ctx, s.until)
 	defer cancel()
-	var last string
-	for {
-		code, err := p.putOnce(ctx, h.ResultsURL+"code.bundle", u, bearer)
-		switch {
-		case err == nil && (code == http.StatusNoContent || code == http.StatusConflict):
-			return nil
-		case err == nil && code != http.StatusBadGateway && code != http.StatusServiceUnavailable && code != http.StatusGatewayTimeout:
-			return fmt.Errorf("the pod answered HTTP %d", code)
-		case err != nil:
-			last = "network error"
-		default:
-			last = "HTTP " + strconv.Itoa(code)
-		}
-		if ctx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("not accepted before the start timeout (last: %s)", last)
-		} else if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(p.scaled(time.Second)):
-		}
+	s.tries++
+	code, err := p.putOnce(tctx, h.ResultsURL+"code.bundle", s.up, bearer)
+	switch {
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case err == nil && (code == http.StatusNoContent || code == http.StatusConflict):
+		s.full = code == http.StatusConflict
+		return true, nil
+	case err == nil && !retryCode(code):
+		return false, fmt.Errorf("the pod answered HTTP %d", code)
+	case err != nil && tctx.Err() != nil:
+		s.cut = true
+		return false, s.late()
+	case err != nil:
+		s.last = "network error"
+	default:
+		s.last = "HTTP " + strconv.Itoa(code)
 	}
+	s.pause = min(max(2*s.pause, time.Second), 10*time.Second)
+	s.next = time.Now().Add(p.scaled(s.pause))
+	return false, nil
+}
+
+// late is the error of an upload that no try got through in time.
+func (s *sending) late() error {
+	last := s.last
+	if last == "" {
+		last = "none"
+	}
+	if s.cut {
+		return fmt.Errorf("not accepted in time (last answer: %s; the last try was cut off)", last)
+	}
+	return fmt.Errorf("not accepted in time (last answer: %s)", last)
 }
 
 // putOnce makes one PUT of the bundle file and returns the status code.

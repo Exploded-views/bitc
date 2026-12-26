@@ -27,8 +27,9 @@ import (
 )
 
 type Options struct {
-	Bin     string            // the bitc binary that runs as each pod's agent
-	Secrets map[string]string // RUNPOD_SECRET_<name> values
+	Bin     string               // the bitc binary that runs as each pod's agent
+	Secrets map[string]string    // RUNPOD_SECRET_<name> values
+	Attr    *syscall.SysProcAttr // how each agent is started; nil: in a process group of its own
 }
 
 type logLine struct{ TS, Line string }
@@ -648,6 +649,9 @@ func (f *Fake) start(p *pod) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if f.o.Attr != nil {
+		cmd.SysProcAttr = f.o.Attr
+	}
 	out, _ := cmd.StdoutPipe()
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {

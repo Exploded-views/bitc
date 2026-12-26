@@ -874,10 +874,14 @@ bearer and the exact `Content-Length`. That is the results server's only write r
 bundle (204); a wrong length or hash is 400 and may be retried; a second upload after a good one, or
 one after the code step began, is 409 (the host counts 409 as received); a PUT while another is still
 streaming is 503 (retryable); free space under the work root below 3 times the length plus 1 GiB is
-507. The host retries only network errors and 502/503/504 until the start timeout. The host sends
-the bundle once, as soon as it sees the boot marker or reads the first verified state, whichever
-comes first. The agent waits for the bundle until the earlier of boot plus 10 minutes and the
-deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a
+507. The host starts to send as soon as it sees the boot marker or reads the first verified state,
+whichever comes first. After a network error, 404, 429, 502 to 504 or 520 to 524 it sends again, with
+pauses of 1 s rising to 10 s, until the start timeout or 10 minutes after the first try, whichever is
+earlier; any other answer ends the job. A 404 is taken to mean that the proxy does not know the new pod
+yet; a wrong bearer looks the same, so the error names the last answer. Log and status are read between
+the tries, so a lost or restarted pod or a failed setup ends the job as at any other time; only a `PUT`
+that is still streaming holds these reads up. The agent waits for the bundle until the earlier of boot
+plus 10 minutes and the deadline. A missing or refused bundle is an infra setup failure: teardown, exit 75, never a
 fallback. The host keeps the bundle under the accounting dir (`remote/runpod/upload`) and removes it
 once sent and at teardown.
 
@@ -948,7 +952,9 @@ value is 78 (`providers.<t>.send_env: must be "none", "forwarded" or "forced": "
 2. **Boot (root), before any package, tool or repo code:** bind the results listener on the
    provider's port and hold it for the container's life; set `oom_score_adj` to -1000; move the
    spec (`BITC_SPEC`) and secrets from PID 1's env through a pipe and re-exec (same PID, empty env,
-   spec on fd 3, listener on fd 4); print `__BITC_BOOT__ <M>`. **Exec delivery** (providers whose
+   spec on fd 3, listener on fd 4). If that is process 1, it starts the agent as its only child, which
+   gets both descriptors, and does nothing more than collect every process that ends, pass TERM, INT and
+   HUP on to the agent, and end with the agent's exit code. The agent prints `__BITC_BOOT__ <M>`. **Exec delivery** (providers whose
    channel is an exec session, not a container environment) boots with `bitc __agent --boot-stdin`
    instead: one payload on stdin, an 8-byte big-endian length then that many JSON bytes (`spec`,
    `deadline`, `deploy_key`, optional `results_root`; at most 8 MiB). EOF before the declared length,
