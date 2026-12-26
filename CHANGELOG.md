@@ -24,6 +24,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bitc exits 64 and says what to do instead: leave the flag or the variable out, or use a pool that
   lists `local`. `bitc config hook-env` does the same while the variable is set.
 
+### Fixed
+
+- The agent's removal of `~/.ssh` after a code fetch now follows symlinks before it decides: a
+  worker home that leads out of the worker's own sandbox through a symlink keeps its `.ssh`. On an
+  ssh host only root could set up such a home
+  ([#126](https://github.com/Exploded-views/bitc/issues/126)).
+
 ## [0.1.8] - 2026-12-21
 
 ### Added
