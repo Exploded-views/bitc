@@ -306,6 +306,58 @@ func TestExpiredOrphanDroppedByTheNextCheckIsEndedToo(t *testing.T) {
 	}
 }
 
+// Two pods were left behind. Only the one whose reservation is dropped is ended; the other gets its end when its
+// own reservation is dropped.
+func TestOrphanThatStaysGetsNoEndWhenAnotherIsDropped(t *testing.T) {
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3})
+	e.assertLeftOpen(t)
+	other := &leftEnv{stub: &podStub{pod: provider.Resource{Name: "bitc-other"}}, dir: e.dir}
+	stays := e.reservations()[0]
+	stays.Name = other.stub.pod.Name
+	e.expire(t)
+	if err := writeReservations(filepath.Join(e.dir, "reservations.json"), append(e.reservations(), stays)); err != nil {
+		t.Fatal(err)
+	}
+	PruneReservationsIn(e.dir, false)
+	e.assertOneEnd(t)
+	other.assertLeftOpen(t)
+	e.expire(t)
+	PruneReservationsIn(e.dir, false)
+	e.assertOneEnd(t)
+	if ends := other.lines(t, "end"); len(ends) != 1 || ends[0].Exit != "3" {
+		t.Fatalf("ends of the other pod %+v, want one with exit 3", ends)
+	}
+}
+
+// When what the later end needs cannot be stored, nobody would write that end: it is written at once, and the
+// reservation dropped later writes no second one.
+func TestLeftPodWhoseEndCannotBeStoredIsEndedAtOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	store := remote.OnLeft
+	defer func() { remote.OnLeft = store }()
+	remote.OnLeft = func(j *remote.Job, outcome string) {
+		if err := os.Chmod(j.RailsDir, 0o500); err != nil {
+			t.Error(err)
+		}
+		store(j, outcome)
+		if err := os.Chmod(j.RailsDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	e, _ := runLeft(t, &podStub{refuse: -1, exit: 3})
+	if rs := e.reservations(); len(rs) != 1 || !rs[0].Orphan || rs[0].Outcome != "" {
+		t.Fatalf("reservations %+v, want the one orphan without an outcome", rs)
+	}
+	if ends := e.lines(t, "end"); len(ends) != 1 || !ends[0].Created || ends[0].Exit != "3" {
+		t.Fatalf("ends %+v, want one with exit 3", ends)
+	}
+	e.expire(t)
+	PruneReservationsIn(e.dir, false)
+	e.assertOneEnd(t)
+}
+
 // The end a sweep writes later says what the job did, not what bitc exited with.
 func TestSweptOrphanEndCarriesTheJobsExitWord(t *testing.T) {
 	for _, c := range []struct {
