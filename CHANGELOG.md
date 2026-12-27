@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `end` lines in `history.jsonl` now carry `peak_rss_kb`, the job command's peak memory in KiB, to
+  help pick pod sizes and local reservations. It is the largest single process that was waited for,
+  not the sum of the job's processes, and on Linux it is never below the peak bitc had itself reached
+  when it started the command. A job ended by a signal (its time limit, a cancel, the OOM killer) may
+  read too low. The field is left out for container pools, for commands that could not start, on an
+  `ssh` host when the job was killed at its time limit or ended 127 or 69, and whenever the figure is
+  unknown
+  ([#139](https://github.com/Exploded-views/bitc/issues/139)).
+
+### Changed
+
+- `--local` and `BITC_PROVIDER=local` need a pool whose providers include `local`; on any other pool
+  bitc exits 64 and says what to do instead: leave the flag or the variable out, or use a pool that
+  lists `local`. `bitc config hook-env` does the same while the variable is set.
+
 ### Fixed
 
 - The delete of a remote resource after its job is now checked. A refused delete is tried again after 2,
@@ -17,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `bitc sweep` or the next launch deletes it at once. A command that passed then ends 69 instead of 0.
   The ledger's `end` line is written when the resource is confirmed gone or its expiry passes. The
   sweep's line for such a resource now reads `orphaned: its delete was not confirmed`.
+- The agent's removal of `~/.ssh` after a code fetch now follows symlinks before it decides: a
+  worker home that leads out of the worker's own sandbox through a symlink keeps its `.ssh`. On an
+  ssh host only root could set up such a home
+  ([#126](https://github.com/Exploded-views/bitc/issues/126)).
 - With `transport = { kind = "upload" }` on RunPod, one 404 answer to the code upload no longer ends the
   job with exit 75 before its command runs. Right after the start bitc takes a 404 to mean that the proxy
   does not know the pod yet, says so once, and sends again until the start timeout or 10 minutes after the
@@ -24,6 +45,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
   setup is reported as that at the next read (status: every 60 s), not as a failed upload at the end.
+- Processes that end on a pod after their parent is gone no longer stay in the process table until the pod
+  is deleted. A test that waits for such a process to disappear works there now as on any other machine.
 - A watched RunPod job asks RunPod's API far less often, so that several jobs stay within the account's
   quota: the log is read every 10 s before the command starts and every 30 s after it, and the status every
   60 s, while the pod's own results server says every 5 s when the command started and ended. The new

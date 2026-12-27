@@ -277,6 +277,88 @@ func TestRemoveSSHRemovesTheMarkedSandboxHome(t *testing.T) {
 	}
 }
 
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The marker names <root>/home, but that is a symlink to a home outside the root.
+func TestRemoveSSHRefusesAHomeThatResolvesOutsideTheRoot(t *testing.T) {
+	outside, sentinel := decoyHome(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	mustDo(t, os.Symlink(outside, home))
+	injectSandbox(t, Sandbox{Root: root, Home: home})
+	if removeSSH() {
+		t.Error("removeSSH reported a removal")
+	}
+	if !present(sentinel) {
+		t.Error("a home outside the marker's root lost its .ssh through a symlink")
+	}
+}
+
+// The same with the symlink in the middle of the path.
+func TestRemoveSSHRefusesASymlinkedParentThatLeavesTheRoot(t *testing.T) {
+	outside, sentinel := decoyHome(t)
+	root := t.TempDir()
+	mustDo(t, os.Symlink(filepath.Dir(outside), filepath.Join(root, "link")))
+	injectSandbox(t, Sandbox{Root: root, Home: filepath.Join(root, "link", filepath.Base(outside))})
+	if removeSSH() || !present(sentinel) {
+		t.Error("a home outside the marker's root lost its .ssh through a symlinked parent")
+	}
+}
+
+// A state dir that is itself a symlink (moved to another disk) must keep working.
+func TestRemoveSSHWorksWhenTheRootIsReachedThroughASymlink(t *testing.T) {
+	realRoot := t.TempDir()
+	mustDo(t, os.MkdirAll(filepath.Join(realRoot, "home", ".ssh"), 0o700))
+	link := filepath.Join(t.TempDir(), "state")
+	mustDo(t, os.Symlink(realRoot, link))
+	injectSandbox(t, Sandbox{Root: link, Home: filepath.Join(link, "home")})
+	if !removeSSH() || present(filepath.Join(realRoot, "home", ".ssh")) {
+		t.Error("the sandbox's own .ssh survived")
+	}
+}
+
+// A .ssh that is a symlink: the link goes, what it points to stays.
+func TestRemoveSSHRemovesASymlinkedSSHNotItsTarget(t *testing.T) {
+	outside, sentinel := decoyHome(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	mustDo(t, os.MkdirAll(home, 0o700))
+	mustDo(t, os.Symlink(filepath.Join(outside, ".ssh"), filepath.Join(home, ".ssh")))
+	injectSandbox(t, Sandbox{Root: root, Home: home})
+	if !removeSSH() || present(filepath.Join(home, ".ssh")) || !present(sentinel) {
+		t.Error("want the link gone and its target kept")
+	}
+}
+
+// A home that is not there has no .ssh to remove, and no path to judge: refused.
+func TestRemoveSSHRefusesAHomeThatDoesNotExist(t *testing.T) {
+	root := t.TempDir()
+	injectSandbox(t, Sandbox{Root: root, Home: filepath.Join(root, "home")})
+	if removeSSH() {
+		t.Error("removeSSH reported a removal in a home that does not exist")
+	}
+}
+
+// The rule on the marker's own text still holds where the resolved path alone would pass.
+func TestRemoveSSHRefusesAnUncleanMarker(t *testing.T) {
+	home, sentinel := decoyHome(t)
+	for _, sb := range []Sandbox{
+		{Root: home + "/", Home: home},
+		{Root: home, Home: home + "/"},
+		{Root: home, Home: home + "/.ssh/.."},
+	} {
+		injectSandbox(t, sb)
+		if removeSSH() || !present(sentinel) {
+			t.Errorf("%+v: acted on an unclean marker", sb)
+		}
+	}
+}
+
 // Run records Options.WorkerSandbox through setWorkerSandbox, and a nil marker changes nothing.
 func TestSetWorkerSandboxRecordsOnlyAnExplicitMarker(t *testing.T) {
 	t.Cleanup(func() { workerSandbox.Store(nil) })

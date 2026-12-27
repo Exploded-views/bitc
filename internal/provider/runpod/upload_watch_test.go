@@ -3,6 +3,7 @@ package runpod
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,14 +110,18 @@ func TestWatchEndsALasting404AtTheStartTimeout(t *testing.T) {
 	if puts < 2 || took < 1400*time.Millisecond || took > 6*time.Second {
 		t.Errorf("%d PUTs in %s, want several and an end at the limit", puts, took)
 	}
+	jobsMu.Lock()
+	j := jobs["pod-wait-limit"]
+	jobsMu.Unlock()
+	want := "code upload: HTTP 404, trying again until " + j.Deadline.Add(-j.Timeout).UTC().Format("15:04:05Z") // the start timeout, not the deadline
 	said := 0
 	for _, l := range sink.setup {
-		if strings.Contains(l, "code upload: HTTP 404, trying again until ") {
+		if strings.Contains(l, want) {
 			said++
 		}
 	}
 	if said != 1 {
-		t.Errorf("the wait was announced %d times in %q, want once", said, sink.setup)
+		t.Errorf("%q stands %d times in %q, want once", want, said, sink.setup)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the bundle dir is still there: %v", err)
@@ -141,14 +146,16 @@ func TestWatchCancelledWhileTheBundleIsNotTaken(t *testing.T) {
 	}
 }
 
-// takingPod is a pod whose answers to the PUTs, and whose log, are up to the test.
-func takingPod(t *testing.T, id string, put func(n int64) int, logs func() []string) (provider.Result, *recSink, string, error) {
+// takingPod is a pod whose answers to the PUTs, and whose log, are up to the test. begun says whether
+// Watch has seen the command begin.
+func takingPod(t *testing.T, id string, startIn time.Duration, put func(r *http.Request, n int64, begun bool) int, logs func() []string) (provider.Result, *recSink, string, error) {
 	t.Helper()
 	var n atomic.Int64
+	sink := &recSink{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut:
-			w.WriteHeader(put(n.Add(1)))
+			w.WriteHeader(put(r, n.Add(1), sink.begun()))
 		case strings.HasSuffix(r.URL.Path, "/logs"):
 			sse(w, logs()...)
 		case strings.HasSuffix(r.URL.Path, ".log") || strings.HasSuffix(r.URL.Path, "/state.json"):
@@ -159,10 +166,9 @@ func takingPod(t *testing.T, id string, put func(n int64) int, logs func() []str
 	}))
 	t.Cleanup(srv.Close)
 	p := codeProvider(&codeServer{srv: srv})
-	watchJobK(id, 20*time.Second)
+	watchJobK(id, startIn)
 	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
 	_, dir := codeUpload(t, id, []byte("bundle bytes"))
-	sink := &recSink{}
 	res, err := p.Watch(context.Background(), provider.Handle{ID: id, ResultsURL: srv.URL + "/"}, sink)
 	return res, sink, dir, err
 }
@@ -170,11 +176,10 @@ func takingPod(t *testing.T, id string, put func(n int64) int, logs func() []str
 // BEGIN proves that the pod has the bundle, also when its answer to the PUT was lost on the way. What
 // the proxy answers after that must not end a job whose command is running.
 func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
-	var puts, late atomic.Int64
-	var begunAt atomic.Int64 // when the log first showed BEGIN
-	res, _, dir, err := takingPod(t, "pod-begun", func(n int64) int {
+	var puts, late, begunReads atomic.Int64 // begunReads: log reads that showed BEGIN
+	res, _, dir, err := takingPod(t, "pod-begun", 20*time.Second, func(_ *http.Request, n int64, begun bool) int {
 		puts.Store(n)
-		if begunAt.Load() != 0 {
+		if begun {
 			late.Add(1)
 			return http.StatusForbidden
 		}
@@ -184,9 +189,8 @@ func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
 		if puts.Load() == 0 {
 			return l
 		}
-		begunAt.CompareAndSwap(0, time.Now().UnixNano())
 		l = append(l, agent.MarkBegin+" "+zeroNonce)
-		if time.Since(time.Unix(0, begunAt.Load())) > time.Second {
+		if begunReads.Add(1) > 2 { // the pause between two reads is longer than the one before the next PUT
 			l = append(l, agent.MarkExit+" "+zeroNonce+" 0")
 		}
 		return l
@@ -206,18 +210,21 @@ func TestWatchStopsSendingOnceTheCommandBegan(t *testing.T) {
 func TestWatchSaysAfterHowManyTriesTheCodeWasTaken(t *testing.T) {
 	for id, c := range map[string]struct {
 		refusals int64
+		answer   int
 		want     string
 	}{
-		"pod-taken-first": {0, ""},
-		"pod-taken-third": {2, "code upload: taken after 3 tries, "},
+		"pod-taken-first": {0, http.StatusNoContent, ""},
+		"pod-taken-third": {2, http.StatusNoContent, "code upload: taken after 3 tries, "},
+		// 409 says only that the pod takes no bundle: it may have one, or have stopped waiting
+		"pod-full-third": {2, http.StatusConflict, "code upload: HTTP 409 at try 3, the pod has a bundle already or takes none any more"},
 	} {
 		var taken atomic.Bool
-		res, sink, _, err := takingPod(t, id, func(n int64) int {
+		res, sink, _, err := takingPod(t, id, 20*time.Second, func(_ *http.Request, n int64, _ bool) int {
 			if n <= c.refusals {
 				return http.StatusNotFound
 			}
 			taken.Store(true)
-			return http.StatusNoContent
+			return c.answer
 		}, func() []string {
 			l := booted(0)
 			if taken.Load() {
@@ -230,12 +237,89 @@ func TestWatchSaysAfterHowManyTriesTheCodeWasTaken(t *testing.T) {
 		}
 		said := ""
 		for _, l := range sink.setup {
-			if strings.HasPrefix(l, "code upload: taken") {
+			if strings.HasPrefix(l, "code upload: ") && !strings.Contains(l, "trying again until") {
 				said += l
 			}
 		}
-		if (c.want == "") != (said == "") || !strings.HasPrefix(said, c.want) || strings.Count(said, "taken") > 1 {
+		if (c.want == "") != (said == "") || !strings.HasPrefix(said, c.want) || strings.Count(said, "code upload: ") > 1 {
 			t.Errorf("%s: said %q, want %q", id, said, c.want)
 		}
+	}
+}
+
+// A PUT that gets no answer at all is cut off at the start timeout.
+func TestWatchCutsAHangingPUTOffAtTheStartTimeout(t *testing.T) {
+	res, _, dir, err := takingPod(t, "pod-hang", 1500*time.Millisecond, func(r *http.Request, _ int64, _ bool) int {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+		return http.StatusNoContent
+	}, func() []string { return booted(0) })
+	if err == nil || !strings.Contains(err.Error(), "not accepted in time (last answer: none; the last try was cut off)") || res.Began {
+		t.Fatalf("Watch: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the bundle dir is still there: %v", err)
+	}
+}
+
+// All lines of a log read count before the first PUT: a setup that failed by then gets no code.
+func TestWatchSendsNothingToAPodWhoseSetupFailed(t *testing.T) {
+	var puts atomic.Int64
+	_, _, _, err := takingPod(t, "pod-failed-first", 20*time.Second, func(_ *http.Request, n int64, _ bool) int {
+		puts.Store(n)
+		return http.StatusNotFound
+	}, func() []string {
+		return append(booted(0), agent.FormatMarker(agent.MarkSetupFailed, zeroNonce, "packages", "repo", "no such package"))
+	})
+	var se *provider.ErrSetup
+	if !errors.As(err, &se) || puts.Load() != 0 {
+		t.Fatalf("%v after %d PUTs, want the setup failure and none", err, puts.Load())
+	}
+}
+
+// A log stream that stays open and says nothing must not hold the next try up until the next status read.
+// The stream is read between the second try and the third: both pauses are equally long, but the one between two log
+// reads starts first.
+func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
+	const id = "pod-quiet"
+	var puts, reads, logs, readsAtSecond, logsAtSecond, between, logsBetween atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			if n := puts.Add(1); n < 3 {
+				readsAtSecond.Store(reads.Load())
+				logsAtSecond.Store(logs.Load())
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			between.Store(reads.Load() - readsAtSecond.Load())
+			logsBetween.Store(logs.Load() - logsAtSecond.Load())
+			w.WriteHeader(http.StatusForbidden) // ends Watch
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			logs.Add(1)
+			sse(w, booted(0)...)
+			if puts.Load() > 0 {
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}
+		case strings.HasSuffix(r.URL.Path, ".log") || strings.HasSuffix(r.URL.Path, "/state.json"):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			reads.Add(1)
+			running(w, 0)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := codeProvider(&codeServer{srv: srv})
+	p.scale = func(d time.Duration) time.Duration { return d / 5 } // tries after 0.2 s and 0.4 s, a status read every 3 s
+	watchJobK(id, 20*time.Second)
+	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
+	codeUpload(t, id, []byte("bundle bytes"))
+	_, err := p.Watch(context.Background(), provider.Handle{ID: id, ResultsURL: srv.URL + "/"}, &recSink{})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || puts.Load() != 3 {
+		t.Fatalf("Watch: %v after %d PUTs, want the 403 of the third", err, puts.Load())
+	}
+	if between.Load() != 0 || logsBetween.Load() == 0 {
+		t.Errorf("%d status reads and %d log reads between the last two tries, want none and at least one", between.Load(), logsBetween.Load())
 	}
 }

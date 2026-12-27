@@ -5,6 +5,8 @@ package agent
 import (
 	"fmt"
 	"os"
+	"runtime"
+	"strconv"
 	"testing"
 )
 
@@ -19,6 +21,9 @@ import (
 // The privileged suite is the one exception: inside a throwaway container (the same check as
 // inContainer) it runs the real lookup, which its Options.WorkerSandbox feeds.
 func TestMain(m *testing.M) {
+	if v := os.Getenv(AllocHelperEnv); v != "" { // this process is a step of a peak memory test
+		allocHelper(v)
+	}
 	home, err := os.MkdirTemp("", "bitc-agent-test-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -42,6 +47,23 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.RemoveAll(home)
 	os.Exit(code)
+}
+
+// AllocHelperEnv makes a re-run of this test binary allocate that many bytes and exit (TestMain).
+const AllocHelperEnv = "BITC_TEST_ALLOC_HELPER"
+
+// allocHelper touches every page, so that all of it is resident, and keeps it until the exit.
+func allocHelper(size string) {
+	n, err := strconv.Atoi(size)
+	if err != nil || n <= 0 {
+		os.Exit(1)
+	}
+	b := make([]byte, n)
+	for i := 0; i < len(b); i += os.Getpagesize() {
+		b[i] = 1
+	}
+	runtime.KeepAlive(b)
+	os.Exit(0)
 }
 
 // throwawayContainer reports whether the privileged suite is running as root inside a container.
