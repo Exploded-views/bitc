@@ -100,6 +100,18 @@ func TestJobID_FixedNumberWhenNoneIsFree(t *testing.T) {
 	wantID(t, p, 10001, draws(t))
 }
 
+// An image that uses much of the range must not lead to the shared number early: the last draw still counts.
+func TestJobID_TakesTheThousandthDraw(t *testing.T) {
+	p := passwdFile(t, rootLine+"app:x:30001:30001:app:/app:/bin/sh\n")
+	n := 0
+	wantID(t, p, 30002, func() int {
+		if n++; n < 1000 {
+			return 30001
+		}
+		return 30002
+	})
+}
+
 // The passwd file comes with the image: a line for the job user in it must never choose root or any number outside bitc's own.
 func TestJobID_RefusesALineWithAForeignNumber(t *testing.T) {
 	for _, ids := range []string{"0:0", "30001:0", "0:30001", "1000:1000", "30001:30002", "-1:-1", "x:x", "60000:60000", "19999:19999"} {
