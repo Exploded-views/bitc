@@ -278,8 +278,8 @@ func TestWatchSendsNothingToAPodWhoseSetupFailed(t *testing.T) {
 }
 
 // A log stream that stays open and says nothing must not hold the next try up until the next read of the
-// status or of state.json. A short log_interval has the stream read between the second try and the third; at the
-// default of 10 s before BEGIN no read falls between them.
+// status or of state.json. A log_interval of 2 s, shorter than a user can set, has the stream read between the
+// second try and the third; at the default of 10 s before BEGIN no read falls between them.
 func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	const id = "pod-quiet"
 	var puts, reads, logs, readsAtSecond, logsAtSecond, between, logsBetween atomic.Int64
@@ -314,8 +314,8 @@ func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	p := codeProvider(&codeServer{srv: srv})
-	p.set.LogInterval = time.Second
-	p.scale = nil // the third try 2 s after the second, state.json 1 s later: time enough on a loaded machine
+	p.set.LogInterval = 2 * time.Second
+	p.scale = nil // the third try 2 s after the second, state.json 2 s later: time enough on a loaded machine
 	watchJobK(id, 20*time.Second)
 	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
 	codeUpload(t, id, []byte("bundle bytes"))
