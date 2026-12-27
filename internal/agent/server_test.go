@@ -109,7 +109,7 @@ func TestServerServesGrowingLogsThenTheCommittedFile(t *testing.T) {
 	}
 	o.Close()
 	e.Close()
-	if _, err := r.Finish(bytes.Repeat([]byte{1}, 32), 0, t.TempDir(), nil); err != nil {
+	if _, err := r.Finish(bytes.Repeat([]byte{1}, 32), 0, t.TempDir(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if c, b := get(t, "GET", s.URL+"/v1/out.log", true); c != 200 || b != "start\nsecond\n" {

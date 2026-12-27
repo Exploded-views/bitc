@@ -411,7 +411,11 @@ func runLocal(parent context.Context, inv Invocation, p *Prepared, stderr io.Wri
 	if dockerFailed { // docker's own failure: the command never ran (res.StartErr is nil here)
 		outcome = "unavailable"
 	}
-	hist(state.Event{Event: "end", Slot: hold.Slot, Units: hold.Counts, Nested: hold.Nested, RunMS: &runMS, Exit: &code, Outcome: outcome})
+	peakRSS := res.PeakRSSKB
+	if cr != nil { // the process waited for is the docker CLI, not the job
+		peakRSS = nil
+	}
+	hist(state.Event{Event: "end", Slot: hold.Slot, Units: hold.Counts, Nested: hold.Nested, RunMS: &runMS, PeakRSSKB: peakRSS, Exit: &code, Outcome: outcome})
 	postEnv := append(append([]string{}, env...), "BITC_EXIT="+strconv.Itoa(code))
 	// A signal during post_run cuts it short (the hook's group is killed); the command's own
 	// code and result still come back. A fresh context: a signal that ended the command must

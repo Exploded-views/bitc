@@ -495,6 +495,45 @@ func TestUnitsFlagNeedsALocalProvider(t *testing.T) {
 	}
 }
 
+// A caller may only remove providers (spec 5.3), so it can't force a pool onto this host when the
+// pool has no local provider: neither by the flag nor by the variable.
+func TestForcedLocalNeedsALocalProvider(t *testing.T) {
+	const host = "version = 1\n[pools.work]\n"
+	for _, c := range []struct {
+		name      string
+		env       []string
+		flag      bool
+		providers []string
+		want      string // the whole message; "" = runs with the list ["local"]
+	}{
+		{"flag", nil, true, []string{"runpod"}, "--local: pool work runs only on runpod; run it without --local, or use a pool whose providers include local"},
+		{"variable", []string{"BITC_PROVIDER=local"}, false, []string{"runpod"}, "BITC_PROVIDER=local: pool work runs only on runpod; unset BITC_PROVIDER, or use a pool whose providers include local"},
+		{"two providers", nil, true, []string{"runpod", "ssh"}, "--local: pool work runs only on runpod, ssh; run it without --local, or use a pool whose providers include local"},
+		{"both", []string{"BITC_PROVIDER=local"}, true, []string{"runpod"}, "--local: pool work runs only on runpod; run it without --local and unset BITC_PROVIDER, or use a pool whose providers include local"},
+		{"none left", nil, true, []string{}, "--local: pool work has no providers left; use a pool whose providers include local"},
+		{"flag, local listed", nil, true, []string{"runpod", "local"}, ""},
+		{"variable, local listed", []string{"BITC_PROVIDER=local"}, false, []string{"local", "runpod"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := mustLoad(t, newFixture(t, host, ""), c.env...)
+			e.Pools["work"].Providers = c.providers
+			if err := e.ApplyRunFlags(RunFlags{Local: c.flag}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := e.Resolve("work")
+			if c.want == "" {
+				if err != nil || strings.Join(p.Providers, ",") != "local" {
+					t.Fatalf("got %+v %v, want the list [local]", p, err)
+				}
+				return
+			}
+			if exit.Code(err) != exit.Usage || err.Error() != "bitc: "+c.want {
+				t.Fatalf("got %d %v\nwant 64 bitc: %s", exit.Code(err), err, c.want)
+			}
+		})
+	}
+}
+
 func TestGroupsMaxIsValidatedAt78(t *testing.T) {
 	good := mustLoad(t, newFixture(t, unitsHost, ""))
 	if got := good.Pools["capped"].GroupsMax; got["cpu"] != 2 || len(good.Pools["work"].GroupsMax) != 0 {

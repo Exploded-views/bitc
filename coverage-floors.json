@@ -13,6 +13,7 @@
   "github.com/Exploded-views/bitc/internal/exit": 92.9,
   "github.com/Exploded-views/bitc/internal/jobs": 68.7,
   "github.com/Exploded-views/bitc/internal/lock": 83.6,
+  "github.com/Exploded-views/bitc/internal/podinit": 93.9,
   "github.com/Exploded-views/bitc/internal/proc": 64.5,
   "github.com/Exploded-views/bitc/internal/proctest": 87.5,
   "github.com/Exploded-views/bitc/internal/provider": 56.3,

@@ -94,7 +94,8 @@ func sshRemovalAllowed(root, home string) bool {
 }
 
 // removeSSH removes the worker sandbox's home .ssh and reports whether it did. With no marker, or a
-// home outside the marker's root, it refuses and touches nothing. In a test binary it also
+// home outside the marker's root, as written or with its symlinks resolved, it refuses and touches
+// nothing. In a test binary it also
 // refuses unless the lookup was injected (lookupInjected), after calling onUninjectedLookup if a
 // test binary set one; production binaries are unchanged (the hook is nil there).
 func removeSSH() bool {
@@ -108,6 +109,12 @@ func removeSSH() bool {
 	if !sshRemovalAllowed(sb.Root, sb.Home) {
 		return false
 	}
-	_ = os.RemoveAll(filepath.Join(sb.Home, ".ssh"))
+	// the same rule on the resolved paths: a symlink must not lead the removal out of the sandbox
+	root, err1 := filepath.EvalSymlinks(sb.Root)
+	home, err2 := filepath.EvalSymlinks(sb.Home)
+	if err1 != nil || err2 != nil || !sshRemovalAllowed(root, home) {
+		return false
+	}
+	_ = os.RemoveAll(filepath.Join(home, ".ssh"))
 	return true
 }

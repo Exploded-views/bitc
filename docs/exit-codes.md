@@ -6,7 +6,7 @@ never Go's default 2. stdout belongs to the command: bitc writes only the stderr
 | Code | Name | Meaning | What the caller should do |
 | --- | --- | --- | --- |
 | the command's own | | the command ran, locally or remotely; `128+N` if a signal N killed it | treat it as the real result |
-| 64 | usage | bad arguments or a malformed `BITC_*` value; unknown pool; refused by a refuse rule or hook; `--provider` not allowed; a bad `--units` (malformed, above the group's units or `groups_max`, or a group the pool does not list); an uncreatable detached log | fix the call |
+| 64 | usage | bad arguments or a malformed `BITC_*` value; unknown pool; refused by a refuse rule or hook; `--provider` not allowed; `--local` or `BITC_PROVIDER=local` on a pool with no local provider; a bad `--units` (malformed, above the group's units or `groups_max`, or a group the pool does not list); an uncreatable detached log | fix the call |
 | 66 | no input | `wait`, `logs` or `cancel`: no such job | check the job name |
 | 69 | unavailable | not Linux or macOS; a Linux-only feature in the macOS build (`bitc: <feature> runs on Linux only (this is a darwin build)`); a hook could not start, timed out or printed unparsable output; a container pool's runtime CLI is not on `PATH`, or docker failed before the container existed, or `bitc sweep` aborted its container sweep ([containers.md](containers.md)); no provider is usable; a remote job's own setup step failed; an internal error (a bitc bug) | do not retry blindly: stop and report |
 | 75 | temporary failure | starved; a hook asked to wait; a remote infrastructure failure after the job started | wait, then run again |

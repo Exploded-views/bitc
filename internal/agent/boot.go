@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Exploded-views/bitc/internal/podinit"
 	"github.com/Exploded-views/bitc/internal/provider"
 )
 
@@ -33,6 +34,9 @@ func MainIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	// dirs the job user must traverse are 0755; results dirs chmod 0700 explicitly.
 	unix.Umask(0o022)
 	if len(args) == 1 && args[0] == "--stage2" {
+		if os.Getpid() == 1 { // a container: process 1 stays behind and collects what ends, the agent runs below it
+			return keepPod()
+		}
 		return stage2(stdout)
 	}
 	if len(args) == 1 && args[0] == "--stage2-stdin" {
@@ -140,6 +144,18 @@ func decodeCodeEnv(raw, job string) (*CodeUpload, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// keepPod starts stage 2 again as a child, which gets the payload (fd 3) and the listener (fd 4), and
+// stays as process 1 until it ends. It reads neither, and its environment is empty by now.
+func keepPod() int {
+	self, _ := os.Readlink("/proc/self/exe")
+	code, err := podinit.Run([]string{self, "__agent", "--stage2"}, []uintptr{0, 1, 2, 3, 4})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bitc agent: process 1:", err)
+		return 69
+	}
+	return code
 }
 
 func toErr(err error) int { fmt.Fprintln(os.Stderr, "bitc agent: re-exec:", err); return 69 }

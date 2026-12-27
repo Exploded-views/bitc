@@ -185,7 +185,7 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 		_ = j.Prov.Teardown(tctx, h.ID)
 	})
 	j.Info("%s job %s on %s (%s) at %.12s", j.Spec.Pool, j.Spec.Job, h.ID, j.Spec.SizeKey, j.Spec.Sha)
-	history(j, "start", h.ID, nil)
+	history(j, "start", h.ID, nil, nil)
 	sink := &hostSink{j: j, out: &counter{w: j.Stdout}, err: &counter{w: j.Stderr}}
 	res, err := j.Prov.Watch(ctx, h, sink)
 	if ie := interrupted(); ie != nil {
@@ -194,7 +194,8 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 	if err != nil { // j.Created is set: Walk tears down and exits 75 (69 for a repo setup failure) even before BEGIN (spec 8.2, 15.9)
 		return 0, res.Began, err
 	}
-	if err := complete(ctx, j, h, res, sink); err != nil {
+	peak, err := complete(ctx, j, h, res, sink)
+	if err != nil {
 		return 0, true, err
 	}
 	code = res.Exit
@@ -206,7 +207,7 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 			j.Note("artifacts not fetched: %v (the command already failed with %d)", aerr, code)
 		}
 	}
-	history(j, "end", h.ID, &code)
+	history(j, "end", h.ID, &code, peak)
 	return code, true, nil
 }
 
@@ -298,15 +299,16 @@ func nothingMade(err error) bool {
 	return errors.As(err, &nc) && nc.NothingCreated()
 }
 
-// complete fetches result.json, verifies it, completes both streams and checks the sha256s.
-func complete(ctx context.Context, j *Job, h provider.Handle, res provider.Result, s *hostSink) error {
+// complete fetches result.json, verifies it, completes both streams and checks the sha256s. It
+// returns the result's verified peak resident set, nil when there is none.
+func complete(ctx context.Context, j *Job, h provider.Handle, res provider.Result, s *hostSink) (*int64, error) {
 	var raw bytes.Buffer
 	if err := j.Prov.Output(ctx, h, provider.ResultFile, 0, &raw); err != nil {
-		return fmt.Errorf("%s result: %w", h.ID, err)
+		return nil, fmt.Errorf("%s result: %w", h.ID, err)
 	}
 	rf, err := agent.VerifyResult(j.Spec.MacKey[:], raw.Bytes())
 	if err != nil || rf.Exit != res.Exit {
-		return fmt.Errorf("%s result failed verification", h.ID)
+		return nil, fmt.Errorf("%s result failed verification", h.ID)
 	}
 	noted := false
 	for _, st := range []struct {
@@ -322,15 +324,15 @@ func complete(ctx context.Context, j *Job, h provider.Handle, res provider.Resul
 				noted = true
 			}
 			if err := j.Prov.Output(ctx, h, st.s, have, st.c); err != nil {
-				return fmt.Errorf("%s output: %w", h.ID, err)
+				return nil, fmt.Errorf("%s output: %w", h.ID, err)
 			}
 		}
 		sum := sha256.Sum256(st.c.buf.Bytes())
 		if hex.EncodeToString(sum[:]) != st.sum {
-			return fmt.Errorf("%s result failed verification", h.ID)
+			return nil, fmt.Errorf("%s result failed verification", h.ID)
 		}
 	}
-	return nil
+	return agent.VerifyPeak(j.Spec.MacKey[:], rf), nil // a bad peak is left out, never a failure
 }
 
 func fetchArtifacts(ctx context.Context, j *Job, h provider.Handle) error {
@@ -381,9 +383,9 @@ func reapByName(j *Job) (found []string, listed bool) {
 	return found, true
 }
 
-func history(j *Job, event, resource string, code *int) {
+func history(j *Job, event, resource string, code *int, peak *int64) {
 	e := state.Event{Event: event, Pool: j.P.Pool.Name, Job: j.P.Job, Pid: os.Getpid(), Argv: j.P.Args.Argv,
-		Cwd: j.P.Eff.Cwd, Provider: j.Type, Resource: resource, Sha: j.Spec.Sha, Exit: code}
+		Cwd: j.P.Eff.Cwd, Provider: j.Type, Resource: resource, Sha: j.Spec.Sha, Exit: code, PeakRSSKB: peak}
 	_ = state.AppendHistory(j.P.Layout.History(), e, j.Red)
 }
 

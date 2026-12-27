@@ -242,7 +242,9 @@ func (p *Provider) Watch(ctx context.Context, h provider.Handle, out provider.Si
 			case err != nil:
 				return provider.Result{}, fmt.Errorf("pod %s: code upload failed: %w", h.ID, err)
 			case done:
-				if code.tries > 1 {
+				if code.full {
+					out.Setup(fmt.Sprintf("code upload: HTTP 409 at try %d, the pod has a bundle already or takes none any more", code.tries))
+				} else if code.tries > 1 {
 					out.Setup(fmt.Sprintf("code upload: taken after %d tries, %.0f s", code.tries, time.Since(code.from).Seconds()))
 				}
 				code.up.close()
