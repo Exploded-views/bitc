@@ -277,9 +277,9 @@ func TestWatchSendsNothingToAPodWhoseSetupFailed(t *testing.T) {
 	}
 }
 
-// A log stream that stays open and says nothing must not hold the next try up until the next status read.
-// The stream is read between the second try and the third: both pauses are equally long, but the one between two log
-// reads starts first.
+// A log stream that stays open and says nothing must not hold the next try up until the next read of the
+// status or of state.json. A short log_interval has the stream read between the second try and the third; at the
+// default of 10 s before BEGIN no read falls between them.
 func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	const id = "pod-quiet"
 	var puts, reads, logs, readsAtSecond, logsAtSecond, between, logsBetween atomic.Int64
@@ -302,7 +302,10 @@ func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			}
-		case strings.HasSuffix(r.URL.Path, ".log") || strings.HasSuffix(r.URL.Path, "/state.json"):
+		case strings.HasSuffix(r.URL.Path, ".log"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/state.json"):
+			reads.Add(1)
 			w.WriteHeader(http.StatusNotFound)
 		default:
 			reads.Add(1)
@@ -311,7 +314,8 @@ func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	p := codeProvider(&codeServer{srv: srv})
-	p.scale = func(d time.Duration) time.Duration { return d / 5 } // tries after 0.2 s and 0.4 s, a status read every 3 s
+	p.set.LogInterval = time.Second
+	p.scale = nil // the third try 2 s after the second, state.json 1 s later: time enough on a loaded machine
 	watchJobK(id, 20*time.Second)
 	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, id); jobsMu.Unlock() })
 	codeUpload(t, id, []byte("bundle bytes"))
@@ -320,6 +324,6 @@ func TestWatchTriesAgainWhileTheLogStreamIsQuiet(t *testing.T) {
 		t.Fatalf("Watch: %v after %d PUTs, want the 403 of the third", err, puts.Load())
 	}
 	if between.Load() != 0 || logsBetween.Load() == 0 {
-		t.Errorf("%d status reads and %d log reads between the last two tries, want none and at least one", between.Load(), logsBetween.Load())
+		t.Errorf("%d status or state reads and %d log reads between the last two tries, want none and at least one", between.Load(), logsBetween.Load())
 	}
 }
