@@ -195,7 +195,11 @@ func assertLeft(t *testing.T, stub *leftStub, r *leftRun) {
 		}
 	}
 	if u, l := stub.expiry.UTC().Format("15:04"), stub.expiry.Local().Format("15:04"); !strings.Contains(loud[0], u) && !strings.Contains(loud[0], l) {
-		t.Errorf("the loud line does not say until when at most (%s): %q", u, loud[0])
+		t.Errorf("the loud line does not name the expiry (%s): %q", u, loud[0])
+	}
+	// Nothing makes sure that the resource ends at its expiry, so the line must not promise it.
+	if !strings.Contains(loud[0], "until it is deleted, even after its expiry") || strings.Contains(loud[0], "at most") {
+		t.Errorf("the loud line promises an end of the cost: %q", loud[0])
 	}
 }
 
