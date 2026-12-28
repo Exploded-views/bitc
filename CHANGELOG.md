@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-28
+
 ### Added
 
 - `end` lines in `history.jsonl` now carry `peak_rss_kb`, the job command's peak memory in KiB, to
@@ -63,6 +65,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the same and are 10001 or from 20000 to 59999; any other such line now fails the setup (`job-user`, exit
   75). Before, the line was ignored. When no number can be drawn or written down, the job runs as 10001 as
   before and the pod's log says so.
+
+### Known issues
+
+- The new tries of a refused delete, and exit 69 for a resource that is left behind, have been tested
+  against stand-ins for the provider only. In the trial on real RunPod pods no delete was refused.
+- A pod whose delete was refused to the end: when bitc cannot store that (a full disk, or its launch lock
+  held by another bitc for more than 30 s), `bitc sweep` deletes the pod only after its expiry, although
+  bitc's message says otherwise. When bitc is killed during the new tries, nothing is stored either, and
+  the cost of that pod is missing from the ledger.
+- An answer of the RunPod API that is no list of pods, but has status 200, is read as an empty list, so a
+  pod can be taken for deleted.
+- When the clock is set back before `bitc sweep` deletes a pod that was left behind, the ledger can show a
+  negative cost for it.
+- macOS builds still refuse the built-in remote providers (`ssh`, `runpod` and `sprites`, exit
+  78); only exec plugins run there (behind `[host] experimental_remote = true` since 0.1.6).
+  macOS as a client to the built-in remote providers
+  ([#4](https://github.com/Exploded-views/bitc/issues/4)) is planned for a later release.
+- On macOS, bitc never removes the private plugin copies under `<state>/plugins/<type>/bin/`, so
+  a copy of each plugin version bitc has run stays there until you delete it. A bitc that is
+  already running when its binary is replaced in place starts the new binary as its plugin shim;
+  restart long-running bitc processes after an upgrade.
+- Sprites jobs stay refused (exit 78) in this release; enabling them is tracked in
+  [#6](https://github.com/Exploded-views/bitc/issues/6).
 
 ## [0.1.8] - 2026-12-21
 
