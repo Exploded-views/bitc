@@ -52,6 +52,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   60 s, while the pod's own results server says every 5 s when the command started and ended. The new
   `log_interval` (the reads after the start, and before it when shorter than 10 s) and `status_interval`
   in `[providers.runpod]` set them, each 5 s to 5 min.
+- A pod now runs its job under a user and group number drawn for that pod, from 20000 to 59999, where
+  every pod used 10001 before. The kernel counts some limits, inotify instances for one, for a user number
+  over all containers of a machine, so jobs could fail with "too many open files" because of other pods
+  there. An image that holds files for owner 10001 must no longer count on the job owning them. An image
+  that already has a `bitcjob` line in `/etc/passwd` keeps the number in it when user and group number are
+  the same and are 10001 or from 20000 to 59999; any other such line now fails the setup (`job-user`, exit
+  75). Before, the line was ignored. When no number can be drawn or written down, the job runs as 10001 as
+  before and the pod's log says so.
 
 ## [0.1.8] - 2026-12-21
 

@@ -233,7 +233,7 @@ func TestAG1_PrivilegedSuiteCompilesWithItsSixChecks(t *testing.T) {
 	}
 	src := string(must(os.ReadFile("../internal/agent/privileged_test.go")))
 	for _, name := range []string{"stage1_listener_bound_before_setup", "stage2_env_empty_same_pid", "boot_marker_once_per_boot",
-		"results_dir_root_owned_0700", "job_runs_as_uid_10001_with_only_remote_env", "deploy_key_gone_before_first_repo_step"} {
+		"results_dir_root_owned_0700", "job_runs_as_its_own_uid_with_only_remote_env", "deploy_key_gone_before_first_repo_step"} {
 		if !strings.Contains(src, `t.Run("`+name+`"`) {
 			t.Errorf("no subtest %s", name)
 		}

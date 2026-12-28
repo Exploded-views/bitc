@@ -50,6 +50,25 @@ func inContainer(t *testing.T) {
 	}
 }
 
+// jobUser is the number in the container's passwd line for the job user; it must be one that bitc drew.
+func jobUser(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("/etc/passwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Split(l, ":"); f[0] == "bitcjob" && len(f) > 3 {
+			if id, err := strconv.Atoi(f[2]); err != nil || id < 20000 || id > 59999 {
+				t.Fatalf("the job user's line is %q", l)
+			}
+			return f[2]
+		}
+	}
+	t.Fatal("no passwd line for the job user")
+	return ""
+}
+
 // plantSSHSentinel creates /root/.ssh/sentinel (the container's own root home, which inContainer
 // has vouched for) so a run that must remove /root/.ssh is observed doing it.
 func plantSSHSentinel(t *testing.T) {
@@ -107,7 +126,7 @@ func TestPrivilegedAgent(t *testing.T) {
 	}
 	_ = os.Remove("/tmp/bitc-privileged-key-seen")
 	plantSSHSentinel(t)
-	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\ncat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -v '^PWD$' | sort\n")
+	cloneURL, sha := bareRepo(t, "#!/bin/sh\nid -u\nid -g\nstat -c %u:%g \"$HOME\"\ncat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -v '^PWD$' | sort\n")
 	root, err := os.MkdirTemp("", "bitc-rig-")
 	if err != nil {
 		t.Fatal(err)
@@ -137,9 +156,10 @@ func TestPrivilegedAgent(t *testing.T) {
 			t.Fatalf("a root step saw the key or ~/.ssh:\n%s", log.String())
 		}
 	})
-	t.Run("job_runs_as_uid_10001_with_only_remote_env", func(t *testing.T) {
+	t.Run("job_runs_as_its_own_uid_with_only_remote_env", func(t *testing.T) {
 		out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
-		if code != 0 || string(out) != "10001\nA\nHOME\nPATH\n" {
+		u := jobUser(t) // user, group and the owner of its home
+		if code != 0 || string(out) != u+"\n"+u+"\n"+u+":"+u+"\nA\nHOME\nPATH\n" {
 			t.Fatalf("code %d, out %q\n%s", code, out, log.String())
 		}
 	})
@@ -251,7 +271,7 @@ func TestPrivilegedAgentUmask077(t *testing.T) {
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 	out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
 	errB, _ := os.ReadFile(filepath.Join(results, "j1", "err.log"))
-	if code != 3 || string(out) != "10001\nhello\n" {
+	if code != 3 || string(out) != jobUser(t)+"\nhello\n" {
 		t.Fatalf("code %d, out %q, err %q\n%s", code, out, errB, log.String())
 	}
 	requireSSHGone(t)
@@ -301,7 +321,7 @@ func TestPrivilegedAgentUmask077Tools(t *testing.T) {
 		spec, agent.Secrets{DeployKey: "test-deploy-key"})
 	out, _ := os.ReadFile(filepath.Join(results, "j1", "out.log"))
 	errB, _ := os.ReadFile(filepath.Join(results, "j1", "err.log"))
-	if code != 3 || string(out) != "toolout\n10001\n" {
+	if code != 3 || string(out) != "toolout\n"+jobUser(t)+"\n" {
 		t.Fatalf("code %d, out %q, err %q\n%s", code, out, errB, log.String())
 	}
 	requireSSHGone(t)
@@ -310,7 +330,7 @@ func TestPrivilegedAgentUmask077Tools(t *testing.T) {
 // TestPrivilegedAgentBootStdin: --boot-stdin through the real binary as root: stage 1 reads the
 // length-prefixed payload, moves the deploy key into its own memfd, re-execs with an empty
 // environment and no listener; the key reaches the fetch (the fake ssh sees the key file), no
-// memfd of the running agent holds it, the job runs as uid 10001, results land root-owned 0700
+// memfd of the running agent holds it, the job runs as the job user, results land root-owned 0700
 // with agent.log and agent.pid, and the agent exits by itself after result.json.
 func TestPrivilegedAgentBootStdin(t *testing.T) {
 	inContainer(t)
@@ -418,7 +438,7 @@ func TestPrivilegedAgentBootStdin(t *testing.T) {
 		dir := "/run/bitc/jstdin"
 		out, _ := os.ReadFile(filepath.Join(dir, "out.log"))
 		st, err := os.Stat(dir)
-		if err != nil || waitErr != nil || string(out) != "10001\n" {
+		if err != nil || waitErr != nil || string(out) != jobUser(t)+"\n" {
 			t.Fatalf("exit %v, stat %v, out %q\n%s", waitErr, err, out, log.String())
 		}
 		if uid := st.Sys().(*syscall.Stat_t).Uid; uid != 0 || st.Mode().Perm() != 0o700 {
