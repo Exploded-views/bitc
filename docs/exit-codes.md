@@ -29,7 +29,7 @@ It is never 75, so a bug that fails every time cannot keep a retrying caller loo
 | `bitc: <provider>: <pool> job <job> on <resource> (<size>) at <sha12>` | a remote job was launched |
 | `pod: <line>` | output of the remote setup steps |
 | `bitc: <provider>: <id>: not deleted: <why>; trying again in <wait>` | the delete after a remote job was refused or not confirmed; bitc tries six times |
-| ``bitc: <provider>: <id> (<name>) is NOT confirmed deleted and may go on costing money, until <expiry> at most; delete it with `bitc sweep` `` | the last try failed too; printed under `BITC_LOG=quiet` too. A command that passed ends 69, any other exit code stays |
+| ``bitc: <provider>: <id> (<name>) is NOT confirmed deleted and may go on costing money until it is deleted, even after its expiry, <expiry>; delete it with `bitc sweep` `` | the last try failed too; printed under `BITC_LOG=quiet` too. A command that passed ends 69, any other exit code stays |
 | `bitc: <pool>: refused: <reason>` | 64 from a refuse rule or hook |
 | `bitc: <pool>: time limit <dur> reached; terminated` | 124 from a local run that reached its time limit; the command was sent SIGTERM, then SIGKILL after `grace` |
 | `bitc: <pool>: container runtime "docker" not found on PATH ...` | 69 before admission: a pool with `container` and no docker CLI |

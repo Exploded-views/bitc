@@ -99,7 +99,7 @@ func (j *Job) removeAfterJob(h provider.Handle) {
 	if name == "" {
 		name = j.Spec.Name
 	}
-	j.Note("%s (%s) is NOT confirmed deleted and may go on costing money, until %s at most; delete it with `bitc sweep`",
+	j.Note("%s (%s) is NOT confirmed deleted and may go on costing money until it is deleted, even after its expiry, %s; delete it with `bitc sweep`",
 		h.ID, name, j.Spec.Expiry.UTC().Format("2006-01-02 15:04 UTC"))
 }
 

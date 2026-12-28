@@ -214,7 +214,7 @@ stderr lines (stdout belongs to the command):
 | `bitc: <provider>: <pool> job <job> on <resource> (<size>) at <sha12>` | remote launch |
 | `bitc: <provider>: the log stream missed the end of the job; the rest of its output follows` | `Output` completed a stream (V4) |
 | `bitc: <provider>: <id>: not deleted: <why>; trying again in <wait>` | a delete after the job was refused or not confirmed (8.3); the last try's line ends at `<why>` |
-| ``bitc: <provider>: <id> (<name>) is NOT confirmed deleted and may go on costing money, until <expiry> at most; delete it with `bitc sweep` `` | no try after the job confirmed the resource gone (8.3); printed under `BITC_LOG=quiet` too |
+| ``bitc: <provider>: <id> (<name>) is NOT confirmed deleted and may go on costing money until it is deleted, even after its expiry, <expiry>; delete it with `bitc sweep` `` | no try after the job confirmed the resource gone (8.3); printed under `BITC_LOG=quiet` too |
 | `bitc: <provider>: <pool>: the command passed (do not run it again), but resource <id> is left behind` | the 69 after that line when the command passed (8.3) |
 | `pod: <line>` | remote setup output (marker lines stripped) |
 | `bitc: <pool>: refused: <reason>` | 64 from a refuse rule or hook |
@@ -794,20 +794,21 @@ reservation while its name is unlisted.
 
 **Delete after the job.** The delete that ends a job is checked. A refused delete is tried again
 after 2, 5, 10, 20 and 30 s (six tries), each with its own 10 s bound and none tied to the job's
-context, so a cancelled job deletes its resource too. After a 429 with a `Retry-After` of whole
-seconds (RunPod), that time is the wait when it is longer, at most 90 s, and the line names the answer's
+context, so a cancelled job deletes its resource too. After a 429 with a `Retry-After`
+(RunPod), that time is the wait when it is longer, at most 90 s, and the line names the answer's
 `RateLimit` and `RateLimit-Policy`. Each wait has a random part of up to half of it added, so that
 jobs which ended together do not ask again on the same seconds. After an accepted delete bitc lists its own
 name prefix once: an entry with that id in a state other than `gone`, or a list that cannot be
 read, counts as not deleted and the delete is tried again. A fixed-capacity provider (`ssh`) has no
 such look: an accepted delete ends it. Every refusal is one line. A signal during the waits is
 absorbed and starts nothing. When the last try fails too, the reservation becomes an orphan, one
-line says that the resource may go on costing money until its `E` at most (under `BITC_LOG=quiet`
-too), and a command that passed ends 69, never 75, because it ran; every other exit code stays.
+line says that the resource may go on costing money until it is deleted, even after its `E`: the
+agent's self-delete is one try and can be refused as well. The line is printed under `BITC_LOG=quiet`
+too, and a command that passed ends 69, never 75, because it ran; every other exit code stays.
 No ledger `end` is written then. The orphan reservation holds the job's estimate, the time of the
 create and the job's outcome, and whoever drops it writes the `end`: the sweep or a cap check that
 deletes the resource (cost from the create to that moment), or the pruning at `E` (the whole
-estimate). An orphan written by an earlier version holds none of this and is dropped without an
+estimate; what the resource costs after `E` is not booked). An orphan written by an earlier version holds none of this and is dropped without an
 `end`. **An orphan never shields a resource:** the sweep and the
 cap check of any later launch for that provider (under `launch.lock`) tear down at once every
 listed resource whose owner tag verifies and whose only reservation on this host is an orphan,
