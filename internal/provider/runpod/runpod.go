@@ -41,7 +41,10 @@ type Provider struct {
 	api   *client
 	http  *http.Client
 	test  bool                              // [test] http_results
-	scale func(time.Duration) time.Duration // [test] time_scale for the fixed 15s/60s intervals
+	scale func(time.Duration) time.Duration // [test] time_scale for Watch's and the upload's intervals
+	// now and wait are Watch's clock; unset: time.Now and a timer. Tests set both.
+	now  func() time.Time
+	wait func(ctx context.Context, d time.Duration)
 	// worktree is the repository the upload transport bundles the job's commit from.
 	worktree string
 	// eff locates the accounting dir the upload bundle is kept under.
@@ -365,9 +368,13 @@ func (pd pod) apiCost() float64 {
 }
 
 func (p *Provider) List(ctx context.Context, prefixes []string) ([]provider.Resource, error) {
-	code, b, err := p.api.do(ctx, "GET", "/v2/pods?limit=1000", nil)
+	code, h, b, err := p.api.doHeader(ctx, "GET", "/v2/pods?limit=1000", nil)
 	if err != nil || code != 200 {
-		return nil, &provider.ErrTransient{Why: fmt.Sprintf("cannot list live resources (HTTP %d)", code)}
+		why := fmt.Sprintf("cannot list live resources (HTTP %d)", code)
+		if code == http.StatusTooManyRequests {
+			return nil, rateLimited(h, why)
+		}
+		return nil, &provider.ErrTransient{Why: why}
 	}
 	var pods []pod
 	if err := json.Unmarshal(b, &pods); err != nil {
@@ -439,12 +446,15 @@ func (p *Provider) Teardown(ctx context.Context, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	code, _, err := p.api.do(ctx, "DELETE", "/v2/pods/"+id, nil)
+	code, h, _, err := p.api.doHeader(ctx, "DELETE", "/v2/pods/"+id, nil)
 	if err != nil {
 		return err
 	}
 	if code == 404 || (code >= 200 && code < 300) {
 		return nil
+	}
+	if code == http.StatusTooManyRequests {
+		return rateLimited(h, fmt.Sprintf("teardown %s: HTTP %d", id, code))
 	}
 	return fmt.Errorf("teardown %s: HTTP %d", id, code)
 }

@@ -24,11 +24,17 @@ type client struct {
 }
 
 func (c *client) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	code, _, b, err := c.doHeader(ctx, method, path, body)
+	return code, b, err
+}
+
+// doHeader is do with the answer's headers.
+func (c *client) doHeader(ctx context.Context, method, path string, body any) (int, http.Header, []byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
@@ -40,7 +46,7 @@ func (c *client) do(ctx context.Context, method, path string, body any) (int, []
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	if body != nil {
@@ -48,11 +54,37 @@ func (c *client) do(ctx context.Context, method, path string, body any) (int, []
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	return resp.StatusCode, b, nil
+	return resp.StatusCode, resp.Header, b, nil
+}
+
+// rateLimited is the error of a 429: what, then the two rate limit headers that were sent. After is
+// Retry-After.
+func rateLimited(h http.Header, what string) *provider.ErrTransient {
+	var limits []string
+	for _, name := range []string{"RateLimit", "RateLimit-Policy"} {
+		if v := headerText(h.Get(name)); v != "" {
+			limits = append(limits, name+" "+v)
+		}
+	}
+	if len(limits) > 0 {
+		what += " (" + strings.Join(limits, "; ") + ")"
+	}
+	return &provider.ErrTransient{Why: what, After: retryAfter(h.Get("Retry-After"))}
+}
+
+// headerText is a header value fit for a log line: printable ASCII, at most 200 bytes.
+func headerText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return -1
+		}
+		return r
+	}, s)
+	return s[:min(len(s), 200)]
 }
 
 // mapHTTP: 2xx ok; 400 with capacity text transient; other 400/422 ineligible; 401/402/403

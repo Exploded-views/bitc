@@ -28,8 +28,8 @@ import (
 var PruneReservations func(dir string, dry bool) []string
 
 // OrphanNames and DropOrphan are set by internal/remote/rails: the names whose only reservation
-// in dir is an orphan (a resource discarded before attach and not confirmed gone, spec 8.3), and
-// the removal of one.
+// in dir is an orphan (a resource that was not confirmed gone, spec 8.3), and the removal of one,
+// which also writes the ledger end that waited for it.
 var (
 	OrphanNames func(dir string) map[string]bool
 	DropOrphan  func(dir, name string)
@@ -136,7 +136,7 @@ func sweepProvider(ctx context.Context, in sweepInput) (res sweepResult) {
 		// confirmed teardown drops the orphan (spec 8.3).
 		if orphans[r.Name] && r.Install == in.install {
 			if provider.OwnerMatches(in.secret, r.Name, owner(r)) {
-				fmt.Fprintf(in.out, "swept %s %s (orphaned by a pre-attach discard)\n", noun, r.Name)
+				fmt.Fprintf(in.out, "swept %s %s (orphaned: its delete was not confirmed)\n", noun, r.Name)
 				if teardown(r) && DropOrphan != nil {
 					DropOrphan(in.dir, r.Name)
 				}

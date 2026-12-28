@@ -3,8 +3,11 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Exploded-views/bitc/internal/config"
@@ -41,6 +44,90 @@ func (j *Job) boundary() provider.Boundary {
 		b = c
 	}
 	return b
+}
+
+// teardownWaits are the growing waits between the tries to delete a job's resource.
+var teardownWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+// TeardownSleep waits between two tries to delete; tests record the wait asked for instead.
+var TeardownSleep = time.Sleep
+
+// teardownRand draws the random part of a wait, in [0,1); tests set it.
+var teardownRand = rand.Float64 //nolint:gosec // spreads retries apart, not a secret
+
+// retryAfterMax is the longest a 429's Retry-After is followed: an hour's or a day's window must
+// not hold a job that long.
+const retryAfterMax = 90 * time.Second
+
+// teardownWait is the wait after try i: teardownWaits[i], or what the refusal asks for when that is
+// longer (a 429's Retry-After, at most retryAfterMax; a short one must not use up the tries within
+// one rate limit window), and a random part of up to half of it, so that jobs which ended together
+// do not ask again on the same seconds.
+func teardownWait(i int, refusal error) time.Duration {
+	w := teardownWaits[i]
+	var tr *provider.ErrTransient
+	if errors.As(refusal, &tr) {
+		w = max(w, min(tr.After, retryAfterMax))
+	}
+	return w + time.Duration(teardownRand()*float64(w)/2)
+}
+
+// removeAfterJob deletes the job's resource and makes sure it is gone (spec 8.3): a delete that was
+// refused, or not confirmed, is tried again after the teardownWait. When the resource is still
+// not confirmed gone after the last one, j.left is set, the reservation is kept as an orphan for the
+// sweep, and one line, printed under BITC_LOG=quiet too, says that it may go on costing money.
+func (j *Job) removeAfterJob(h provider.Handle) {
+	for try := 0; ; try++ {
+		err := j.deleteAndLook(h.ID)
+		if err == nil {
+			return
+		}
+		why := strings.ReplaceAll(j.Red.String(err.Error()), "\n", " ")
+		if try == len(teardownWaits) {
+			j.Note("%s: not deleted: %s", h.ID, why)
+			break
+		}
+		wait := teardownWait(try, err)
+		j.Note("%s: not deleted: %s; trying again in %s", h.ID, why, wait.Round(time.Second))
+		TeardownSleep(j.P.Eff.Scale(wait))
+	}
+	j.left = true
+	if j.Orphan != nil {
+		j.Orphan()
+	}
+	name := h.Name
+	if name == "" {
+		name = j.Spec.Name
+	}
+	j.Note("%s (%s) is NOT confirmed deleted and may go on costing money until it is deleted, even after its expiry, %s; delete it with `bitc sweep`",
+		h.ID, name, j.Spec.Expiry.UTC().Format("2006-01-02 15:04 UTC"))
+}
+
+// deleteAndLook is one try: the delete and, when it was accepted, a look whether the resource is
+// still listed, because an accepted delete can leave it there. A list that cannot be read proves
+// nothing. A fixed host has no such look: its resource is slots of a machine that stays. The
+// contexts are not the job's, so a cancelled job deletes its resource too.
+func (j *Job) deleteAndLook(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := j.Prov.Teardown(ctx, id); err != nil {
+		return err
+	}
+	if j.Prov.Info().Caps.Fixed {
+		return nil
+	}
+	lctx, lcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer lcancel()
+	list, err := j.Prov.List(lctx, []string{j.Core.NamePrefix + "-"})
+	if err != nil {
+		return fmt.Errorf("the delete was accepted, but the list cannot be read: %w", err)
+	}
+	for _, r := range list {
+		if r.ID == id && r.State != "gone" {
+			return errors.New("the delete was accepted, but it is still listed")
+		}
+	}
+	return nil
 }
 
 // tearDownByID tears the resource down (10 s bound); true when it is confirmed gone.

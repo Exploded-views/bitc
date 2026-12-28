@@ -91,8 +91,8 @@ this release, where Sprites jobs are refused and the sweep only cleans up (spec 
 records each successful listing, and `bitc doctor --remote` reports `fail sprites sweep timer` (exit
 69) when no sweep ran in the last 30 minutes; a `--dry-run` does not count. Besides Sprites past
 their expiry, the sweep deletes this install's Sprites that no live reservation on the host
-accounts for once they are older than `start_timeout` (`job process gone`) and orphaned ones
-(`orphaned by a pre-attach discard`). A Sprite that belongs to another organization fails the whole
+accounts for once they are older than `start_timeout` (`job process gone`) and orphaned ones,
+whose delete was not confirmed (`orphaned: its delete was not confirmed`). A Sprite that belongs to another organization fails the whole
 listing: the sweep names it on stderr, never touches it, and sweeps nothing until it is deleted by
 hand.
 

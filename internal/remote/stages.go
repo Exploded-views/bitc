@@ -18,6 +18,7 @@ import (
 
 // Job is one remote attempt.
 type Job struct {
+	left            bool // the resource was not confirmed gone after the job (removeAfterJob)
 	reapUnconfirmed bool // an interrupt before attach and the name lookup failed: the reservation becomes an orphan
 	Inv             run.Invocation
 	P               *run.Prepared
@@ -60,6 +61,7 @@ var (
 	OnLaunch      func(j *Job)
 	OnBegin       func(j *Job)
 	OnEnd         func(j *Job, outcome string) // a code, "75", "fallback" (nothing created) or "interrupted"
+	OnLeft        func(j *Job, outcome string) // instead of OnEnd when Orphan kept a resource left behind: its end comes later
 	OnFailure     func(j *Job)                 // a 75 after BEGIN (never an interrupt)
 	OnUnavailable func(j *Job, why string)     // a provider-side ErrUnavailable: one pause record
 )
@@ -126,7 +128,7 @@ func basicRun(ctx context.Context, j *Job) (int, bool, error) {
 	}
 	j.Handle, j.Created = &h, time.Now() // a resource exists: from here on, never a fallback (spec 8.2)
 	j.adoptHandle(h)
-	j.Cleanup = append(j.Cleanup, func() { _ = j.Prov.Teardown(context.Background(), h.ID) })
+	j.Cleanup = append(j.Cleanup, func() { j.removeAfterJob(h) })
 	j.Info("%s job %s on %s (%s) at %.12s", j.Spec.Pool, j.Spec.Job, h.Name, j.Spec.SizeKey, j.Spec.Sha)
 	res, err := j.Prov.Watch(ctx, h, sink{j})
 	if err != nil {

@@ -85,6 +85,12 @@ gives its US data centres, and any other ID (for example `CA-MTL-1`) is a config
 naming the pool and the ID. A `us_only` pool with no data centres in effect is also exit 78,
 since RunPod would otherwise choose one anywhere.
 
+## RunPod: how often a job is watched
+
+`log_interval` (default `"30s"`) and `status_interval` (default `"60s"`) in `[providers.runpod]`, each
+5 s to 5 min, set how often bitc reads a running pod's log and status from RunPod's API, which counts
+these reads against the account's quota.
+
 ## RunPod: cost centre
 
 To have every pod bitc creates attributed to one RunPod cost centre, set its id in the host file:

@@ -250,7 +250,7 @@ with `?prefix=<name_prefix>-`.
 | Sprite | Action |
 | --- | --- |
 | own (`tag8` verifies), past `E` from its name | delete (`swept sprite <name> (past its expiry)`) |
-| own, not past `E`, its only reservation on this host is an `orphan` (a pre-attach discard whose delete was not confirmed; the job's pid may well be alive, running on RunPod) | delete at once (`swept sprite <name> (orphaned by a pre-attach discard)`); a 204 or 404 drops the orphan |
+| own, not past `E`, its only reservation on this host is an `orphan` (a pre-attach discard whose delete was not confirmed; the job's pid may well be alive, running on RunPod) | delete at once (`swept sprite <name> (orphaned: its delete was not confirmed)`); a 204 or 404 drops the orphan |
 | own, not past `E`, no reservation of that name on this host, and created more than `start_timeout` ago | delete (`swept sprite <name> (job process gone)`) |
 | own, not past `E`, a non-orphan reservation whose pid is alive | kept |
 | other install, `--foreign`, past `E` | delete after listing |

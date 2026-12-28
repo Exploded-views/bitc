@@ -244,6 +244,7 @@ func TestV6_BeforeBeginTearsDownAnd75RefDeleted(t *testing.T) {
 func TestV7_StatusPolledOnTheFixedInterval(t *testing.T) {
 	h := harness.New(t)
 	f, _ := rpRepo(t, h, "")
+	h.HostConfig(rpHost(f, "status_interval = \"5s\"\n")) // the default is 60s
 	h.Run("run", "heavy", "--", "sh", "-c", "sleep 3")
 	n := 0
 	for _, c := range f.Calls() {
@@ -252,7 +253,7 @@ func TestV7_StatusPolledOnTheFixedInterval(t *testing.T) {
 		}
 	}
 	if n < 3 {
-		t.Fatalf("%d status polls in 3s at 15s x 0.05", n)
+		t.Fatalf("%d status polls in 3s at 5s x 0.05", n)
 	}
 }
 
@@ -393,7 +394,8 @@ func TestOR7_LogReadsAreTailOnlyAndA429BurstIsBackedOff(t *testing.T) {
 	h := harness.New(t)
 	f, _ := rpRepo(t, h, "")
 	f.Behave("logs-429-burst")
-	r := h.Run("run", "heavy", "--", "sh", "-c", "echo a; sleep 1; echo b; exit 3")
+	h.HostConfig(rpHost(f, "log_interval = \"5s\"\n")) // reads close enough to outlast the burst
+	r := h.Run("run", "heavy", "--", "sh", "-c", "echo a; sleep 2; echo b; exit 3")
 	if r.Code != 3 || r.Stdout != "a\nb\n" || strings.Contains(r.Stdout+r.Stderr, "__BITC_") {
 		t.Fatalf("%+v", r)
 	}
@@ -578,6 +580,32 @@ func TestMS1_SecondSignalDuringTeardownIsAbsorbed(t *testing.T) {
 	acct := filepath.Join(h.Root, "account", "remote", "runpod")
 	if l := lines(t, filepath.Join(acct, "ledger.jsonl")); len(l) == 0 || !strings.Contains(l[len(l)-1], `"exit":"interrupted"`) {
 		t.Fatalf("no ledger end after the second signal: %v", l)
+	}
+}
+
+// Spec 8.3: a delete the API refuses with 429 after the job is sent again. The job keeps its own
+// exit code, the pod is gone, one line names the limits and the ledger has its one end.
+func TestMS1_DeleteRefusedWith429IsSentAgain(t *testing.T) {
+	h := harness.New(t)
+	f, _ := rpRepo(t, h, "")
+	f.Behave("delete-429")
+	r := h.Run("run", "heavy", "--", "sh", "-c", "exit 3")
+	const refused = `HTTP 429 (RateLimit "minute";r=0;t=12; RateLimit-Policy "minute";q=60;w=60)`
+	if r.Code != 3 || strings.Count(r.Stderr, "not deleted: ") != 1 || !strings.Contains(r.Stderr, refused) ||
+		strings.Contains(r.Stderr, "NOT confirmed deleted") {
+		t.Fatalf("%+v", r)
+	}
+	if calls(f, "DELETE /v2/pods/pod1") != 2 || len(f.Live()) != 0 {
+		t.Fatalf("live %v calls %v", f.Live(), f.Calls())
+	}
+	ends := 0
+	for _, l := range lines(t, filepath.Join(h.Root, "account", "remote", "runpod", "ledger.jsonl")) {
+		if strings.Contains(l, `"event":"end"`) && strings.Contains(l, `"exit":"3"`) {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("%d ledger ends, want 1", ends)
 	}
 }
 

@@ -287,12 +287,12 @@ func TestFB7_UnconfirmedDiscardIsAnOrphanAndNeverRetried(t *testing.T) {
 		t.Fatalf("%d breaker failures", e.failures(t))
 	}
 	// a sweep whose teardown fails keeps the orphan
-	if r := h.Run("sweep"); !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned by a pre-attach discard)") || len(e.reservations(t)) != 1 {
+	if r := h.Run("sweep"); !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned: its delete was not confirmed)") || len(e.reservations(t)) != 1 {
 		t.Fatalf("failed teardown: %+v %+v", r, e.reservations(t))
 	}
 	// the sweep tears it down at once (the job's pid is not part of the rule) and drops the orphan
 	e.setMode("run")
-	if r := h.Run("sweep"); r.Code != 0 || !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned by a pre-attach discard)") {
+	if r := h.Run("sweep"); r.Code != 0 || !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned: its delete was not confirmed)") {
 		t.Fatalf("sweep: %+v", r)
 	}
 	if len(e.reservations(t)) != 0 || len(e.torn(t)) != 1 {
@@ -548,7 +548,7 @@ func TestFB7_ALiveReservationProtectsItsNameFromSweepAndCapCheck(t *testing.T) {
 	}
 	b, _ = json.Marshal(all) // the live reservation goes: only the orphan is left
 	h.Write(path, string(b), 0o600)
-	if r := h.Run("sweep"); !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned by a pre-attach discard)") || !slices.Contains(e.torn(t), "fake-"+names[0]) {
+	if r := h.Run("sweep"); !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned: its delete was not confirmed)") || !slices.Contains(e.torn(t), "fake-"+names[0]) {
 		t.Fatalf("sweep: %+v", r)
 	}
 }
@@ -564,7 +564,7 @@ func TestFB7_SweepTearsTheOrphanDownWhileTheJobStillRuns(t *testing.T) {
 	e.setMode("run") // the sweep is a new process: its teardown works
 	names := e.attempts(t)
 	r := h.Run("sweep")
-	if p.Exited() || !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned by a pre-attach discard)") {
+	if p.Exited() || !strings.Contains(r.Stdout, "swept fake "+names[0]+" (orphaned: its delete was not confirmed)") {
 		t.Fatalf("exited %v, sweep %+v", p.Exited(), r)
 	}
 	if len(e.reservations(t)) != 0 || len(e.torn(t)) != 1 {

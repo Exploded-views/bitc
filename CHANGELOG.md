@@ -26,6 +26,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The delete of a remote resource after its job is now checked. A refused delete is tried again after 2,
+  5, 10, 20 and 30 s (after a RunPod 429 as long as its `Retry-After` says when that is longer, at most
+  90 s), each wait with a random part of up to half of it added, and an accepted one is confirmed against
+  the provider's list (not on `ssh`, whose slots stay). When the resource is still not confirmed gone,
+  bitc says on stderr, under `BITC_LOG=quiet` too, that it may go on costing money until it is
+  deleted, and keeps its reservation so that `bitc sweep` or the next launch deletes it at once. A
+  command that passed then ends 69 instead of 0.
+  The ledger's `end` line is written when the resource is confirmed gone or its expiry passes. The
+  sweep's line for such a resource now reads `orphaned: its delete was not confirmed`.
 - The agent's removal of `~/.ssh` after a code fetch now follows symlinks before it decides: a
   worker home that leads out of the worker's own sandbox through a symlink keeps its `.ssh`. On an
   ssh host only root could set up such a home
@@ -36,9 +45,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail; network
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
-  setup is reported as that at the next read (status: every 15 s), not as a failed upload at the end.
+  setup is reported as that at the next read (status: every 60 s). When the upload's limit comes before that
+  read, it is still reported as a failed upload. While one try waits for its answer nothing is read, at most
+  until that limit.
 - Processes that end on a pod after their parent is gone no longer stay in the process table until the pod
   is deleted. A test that waits for such a process to disappear works there now as on any other machine.
+- A watched RunPod job asks RunPod's API far less often, so that several jobs stay within the account's
+  quota: the log is read every 10 s before the command starts and every 30 s after it, and the status every
+  60 s, while the pod's own results server says every 5 s when the command started and ended. The new
+  `log_interval` (the reads after the start, and before it when shorter than 10 s) and `status_interval`
+  in `[providers.runpod]` set them, each 5 s to 5 min.
+- A pod now runs its job under a user and group number drawn for that pod, from 20000 to 59999, where
+  every pod used 10001 before. The kernel counts some limits, inotify instances for one, for a user number
+  over all containers of a machine, so jobs could fail with "too many open files" because of other pods
+  there. An image that holds files for owner 10001 must no longer count on the job owning them. An image
+  that already has a `bitcjob` line in `/etc/passwd` keeps the number in it when user and group number are
+  the same and are 10001 or from 20000 to 59999; any other such line now fails the setup (`job-user`, exit
+  75). Before, the line was ignored. When no number can be drawn or written down, the job runs as 10001 as
+  before and the pod's log says so.
 
 ## [0.1.8] - 2026-12-21
 

@@ -296,7 +296,7 @@ func TestWatchBacksOffOn429AndHonoursRetryAfter(t *testing.T) {
 			}
 			w.WriteHeader(429)
 		case strings.HasSuffix(r.URL.Path, "/state.json"):
-			if n := polls.Add(1); n < 3 {
+			if n := polls.Add(1); n < 8 { // about 2s of state polls: the second log read falls in them
 				_, _ = io.WriteString(w, signedState("begun", nil, stJob, stNonce, n))
 			} else {
 				_, _ = io.WriteString(w, signedState("ended", &seven, stJob, stNonce, n))
@@ -606,6 +606,7 @@ func TestWatchIgnoresEmptyAndFailedStartedAtReads(t *testing.T) {
 	defer srv.Close()
 	scale := func(d time.Duration) time.Duration { return d / 20 }
 	p := &Provider{api: &client{base: srv.URL, key: "k", http: srv.Client(), timeout: requestBound(scale)}, http: srv.Client(), scale: scale}
+	p.set.StatusInterval = 15 * time.Second // six status reads well inside the context
 	watchJob("pod-neg", time.Minute)
 	t.Cleanup(func() { jobsMu.Lock(); delete(jobs, "pod-neg"); jobsMu.Unlock() })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

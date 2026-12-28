@@ -145,7 +145,9 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 			}
 		}
 	}
+	watched := make(chan struct{})
 	exit.Go(func() {
+		defer close(watched)
 		select {
 		case s := <-j.sigs:
 			j.noteSignal(s)
@@ -156,6 +158,8 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 	interrupted := func() error { return j.interruption(parent) }
 	defer func() { // a signal wins over whatever failure it caused (cancelled requests)
 		if err != nil {
+			cancel()
+			<-watched // it may have taken a signal that it has not noted yet
 			if ie := interrupted(); ie != nil {
 				code, err = 0, ie
 			}
@@ -179,11 +183,7 @@ func Orchestrate(parent context.Context, j *Job) (code int, began bool, err erro
 		j.Created = h.Created // the resource existed, and billed, since its create
 	}
 	j.adoptHandle(h)
-	j.Cleanup = append(j.Cleanup, func() {
-		tctx, c := context.WithTimeout(context.Background(), 10*time.Second)
-		defer c()
-		_ = j.Prov.Teardown(tctx, h.ID)
-	})
+	j.Cleanup = append(j.Cleanup, func() { j.removeAfterJob(h) })
 	j.Info("%s job %s on %s (%s) at %.12s", j.Spec.Pool, j.Spec.Job, h.ID, j.Spec.SizeKey, j.Spec.Sha)
 	history(j, "start", h.ID, nil, nil)
 	sink := &hostSink{j: j, out: &counter{w: j.Stdout}, err: &counter{w: j.Stderr}}

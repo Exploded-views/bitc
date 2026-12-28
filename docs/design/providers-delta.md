@@ -683,7 +683,7 @@ Rules, in order:
       (under `launch.lock`, beside K8's past-`E` teardown) tear down at once every listed
       resource whose owner tag verifies and whose only reservation on this host is an orphan.
       When that teardown is confirmed (success or "gone"), the orphan is dropped; otherwise it is
-      pruned at its `E`. Lines: `swept <type> <name> (orphaned by a pre-attach discard)` from the
+      pruned at its `E`. Lines: `swept <type> <name> (orphaned: its delete was not confirmed)` from the
       sweep, `bitc: <type>: tore down orphan <name>` (debug) from the cap check. **[8.3 edit]**:
       "kept until the job's ledger `end`" becomes "kept until the job's ledger `end`; for an
       attempt whose resource was not confirmed gone, kept as an orphan until a later teardown
@@ -754,7 +754,7 @@ Pool `heavy`, `providers = ["sprites", "runpod", "local"]`, `on_failure = "next"
    → `bitc: sprites: heavy: trying runpod: setup step packages failed: apt timeout;
    bitc-...-3f2a left for sweep`. Attempt 1's reservation becomes an `orphan`. Ten minutes later
    the sweep timer lists the Sprite while the job still runs on RunPod in the same process: the
-   orphan does not shield it, so `swept sprites bitc-...-3f2a (orphaned by a pre-attach discard)`,
+   orphan does not shield it, so `swept sprites bitc-...-3f2a (orphaned: its delete was not confirmed)`,
    and the orphan is dropped on the 204.
 3. Same as 2 with `[providers.sprites] fallback_until = "resource"` →
    `STARVED heavy (sprites: setup step packages failed: apt timeout)`, 75. RunPod and `local` are
