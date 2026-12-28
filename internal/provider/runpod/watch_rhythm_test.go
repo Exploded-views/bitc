@@ -3,6 +3,7 @@ package runpod
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,13 +30,17 @@ type podAPI struct {
 	silent             bool          // the results server does not answer
 	limited            bool          // every log read is a 429 with no Retry-After
 	setupFails, lastAt time.Duration // the setup fails; the setup prints its last line
+	stops              time.Duration // the pod has EXITED: its log can still be read, its results server is gone
+	noStart, restarts  time.Duration // the status has no startedAt before noStart, and another one from restarts on
+	puts               int           // the third PUT of the code is taken, at taken
+	taken              time.Duration
 	seq                int64
 	calls              map[string]int
 	logAt              []time.Duration
 }
 
 func newPodAPI(begin, end time.Duration) *podAPI {
-	return &podAPI{t0: time.Now(), begin: begin, end: end, gone: never, setupFails: never, lastAt: never, calls: map[string]int{}}
+	return &podAPI{t0: time.Now(), begin: begin, end: end, gone: never, setupFails: never, lastAt: never, stops: never, restarts: never, calls: map[string]int{}}
 }
 
 func (s *podAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +68,16 @@ func (s *podAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = io.WriteString(w, `{"status":"RUNNING","startedAt":"2026-01-01T00:00:00Z"}`)
+		status, startedAt := "RUNNING", "2026-01-01T00:00:00Z"
+		if s.at >= s.stops {
+			status = "EXITED"
+		}
+		if s.at < s.noStart {
+			startedAt = ""
+		} else if s.at >= s.restarts {
+			startedAt = "2026-01-01T00:00:30Z"
+		}
+		_, _ = io.WriteString(w, `{"status":"`+status+`","startedAt":"`+startedAt+`"}`)
 	case "GET /v2/pods/pod1/logs":
 		s.calls["log"]++
 		s.logAt = append(s.logAt, s.at)
@@ -101,8 +115,16 @@ func (s *podAPI) lines() []string {
 
 func (s *podAPI) results(w http.ResponseWriter, r *http.Request) {
 	switch {
-	case s.silent || s.at >= s.gone:
+	case s.silent || s.at >= s.gone || s.at >= s.stops:
 		w.WriteHeader(http.StatusBadGateway)
+	case r.Method == http.MethodPut:
+		s.puts++
+		if s.puts < 3 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		s.taken = s.at
+		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, "/state.json"):
 		s.seq++
 		phase, exit, seven := "setup", (*int)(nil), 7
@@ -277,6 +299,57 @@ func TestTheStateBringsTheLogReadForward(t *testing.T) {
 	var se *provider.ErrSetup
 	if !errors.As(err, &se) || !se.Repo() || s.at != seen {
 		t.Errorf("%v at %v, want the setup failure at %v", err, s.at, seen)
+	}
+}
+
+// The status tells that the pod stopped before BEGIN, between two log reads: the log is read once more, for
+// what the setup printed last and for why it failed.
+func TestTheLogOfAPodThatStoppedBeforeBeginIsReadOnceMore(t *testing.T) {
+	const at, seen = 62 * time.Second, 65 * time.Second
+	keys := map[string]any{"status_interval": "65s"}
+	s := newPodAPI(never, never)
+	s.stops, s.lastAt = at, at
+	w := launchOn(t, s, keys)
+	_, err := w.watch()
+	if err == nil || !strings.Contains(err.Error(), "stopped before the command started (EXITED)") || s.at != seen {
+		t.Fatalf("%v at %v, want the stop seen at %v", err, s.at, seen)
+	}
+	if !slices.Equal(w.sink.setup, []string{"the last setup line"}) {
+		t.Errorf("setup lines %q, want the last one", w.sink.setup)
+	}
+
+	s = newPodAPI(never, never)
+	s.stops, s.setupFails = at, at
+	_, err = launchOn(t, s, keys).watch()
+	var se *provider.ErrSetup
+	if !errors.As(err, &se) || !se.Repo() || s.at != seen {
+		t.Errorf("%v at %v, want the setup failure at %v", err, s.at, seen)
+	}
+}
+
+// The first status read has no startedAt, so one is read at BEGIN: a restart before the next regular read is
+// told by it.
+func TestARestartSoonAfterBeginIsSeenWhenTheFirstStatusHadNoStart(t *testing.T) {
+	const begin = 10 * time.Second
+	s := newPodAPI(begin, 10*time.Minute)
+	s.noStart, s.restarts = 5*time.Second, 30*time.Second
+	res, err := launchOn(t, s, nil).watch()
+	if err == nil || !strings.Contains(err.Error(), "restarted while the command ran") || !res.Began || s.at > begin+time.Minute {
+		t.Fatalf("%+v %v at %v", res, err, s.at)
+	}
+}
+
+// The seconds in the line about the upload are those of Watch's clock.
+func TestTheTimeOfTheUploadIsOnTheWatchsClock(t *testing.T) {
+	s := newPodAPI(time.Minute, 2*time.Minute)
+	w := launchOn(t, s, nil)
+	codeUpload(t, w.h.ID, []byte("bundle bytes"))
+	if res, err := w.watch(); err != nil || res.Exit != 7 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	want := fmt.Sprintf("code upload: taken after 3 tries, %.0f s", s.taken.Seconds())
+	if s.taken < time.Second || !slices.Contains(w.sink.setup, want) {
+		t.Errorf("setup lines %q, want %q", w.sink.setup, want)
 	}
 }
 
