@@ -29,9 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The delete of a remote resource after its job is now checked. A refused delete is tried again after 2,
   5, 10, 20 and 30 s (after a RunPod 429 as long as its `Retry-After` says when that is longer, at most
   90 s), each wait with a random part of up to half of it added, and an accepted one is confirmed against
-  the provider's list (not on `ssh`, whose slots stay). When the resource is still not confirmed gone, bitc says on stderr, under `BITC_LOG=quiet`
-  too, that it may go on costing money and until when at most, and keeps its reservation so that
-  `bitc sweep` or the next launch deletes it at once. A command that passed then ends 69 instead of 0.
+  the provider's list (not on `ssh`, whose slots stay). When the resource is still not confirmed gone,
+  bitc says on stderr, under `BITC_LOG=quiet` too, that it may go on costing money and until when at most,
+  and keeps its reservation so that `bitc sweep` or the next launch deletes it at once. A command that passed then ends 69 instead of 0.
   The ledger's `end` line is written when the resource is confirmed gone or its expiry passes. The
   sweep's line for such a resource now reads `orphaned: its delete was not confirmed`.
 - The agent's removal of `~/.ssh` after a code fetch now follows symlinks before it decides: a
@@ -44,7 +44,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first try. It does the same for 429 and 520 to 524. A 404 that never ends now takes that long to fail; network
   errors and 502 to 504, tried again until the start timeout before, now have the same 10 minute limit.
 - bitc reads a pod's log and status between two tries of the upload, so a pod that is gone or a failed
-  setup is reported as that at the next read (status: every 60 s), not as a failed upload at the end.
+  setup is reported as that at the next read (status: every 60 s). When the upload's limit comes before that
+  read, it is still reported as a failed upload. While one try waits for its answer nothing is read, at most
+  until that limit.
 - Processes that end on a pod after their parent is gone no longer stay in the process table until the pod
   is deleted. A test that waits for such a process to disappear works there now as on any other machine.
 - A watched RunPod job asks RunPod's API far less often, so that several jobs stay within the account's
