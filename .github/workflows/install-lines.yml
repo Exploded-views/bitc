@@ -1,7 +1,7 @@
 # The install lines in README.md and docs/ must name the newest full release (scripts/install-lines.sh).
 # Drafts and pre-releases are never the newest. Once a release is published every run is red, on main
-# and on pull requests, until the docs pull request of docs/RELEASING.md step 8. It does not run on
-# tags, so it cannot hold up a release.
+# and on pull requests, until the docs pull request of docs/RELEASING.md step 8. A tag push does
+# not start it, so it cannot hold up a release.
 name: install-lines
 
 on:

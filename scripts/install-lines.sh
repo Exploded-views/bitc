@@ -54,13 +54,15 @@ while IFS= read -r f; do
 			if (got == want) print file ":" NR ": ok"
 			else print file ":" NR ": found " got ", want " want " (" kind ")"
 		}
-		# judges what follows each match of re in the line, up to its first other character
+		# judges what follows each match of re in the line, up to its first other character; a < there
+		# makes it a placeholder only when no whole version or name stands before it (v0.1.5</code>)
 		function after(re, kind,   s, v) {
 			s = line
 			while (match(s, re)) {
 				s = substr(s, RSTART + RLENGTH)
 				v = lead(s)
-				if (substr(s, length(v) + 1, 1) != "<") judge(v, kind)
+				if (substr(s, length(v) + 1, 1) == "<" && v ~ /^v?([0-9]+\.)*$/) continue
+				judge(v, kind)
 			}
 		}
 		{

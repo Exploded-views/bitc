@@ -59,6 +59,12 @@ want 1; has 'docs/design/page.md:2: found 1.2.2, want 1.2.3 (go install)'
 bad "https://$B/releases/download/v1.2.3/bitc_1.2.2_linux_amd64" 1.2.2 'asset name'
 bad "https://$B/releases/download/v1.2.2/bitc_1.2.3_linux_amd64" 1.2.2 'release URL'
 bad 'bitc_1.2.3_linux_amd64 bitc_1.2.2_linux_amd64' 1.2.2 'asset name'
+bad "https://$B/releases/tag/v1.2.3 https://$B/releases/tag/v1.2.2" 1.2.2 'release URL'
+bad "go install $B/cmd/bitc@v<x.y.z> or $B/cmd/bitc@v1.2.2" 1.2.2 'go install'
+# a tag right behind a version does not make it a placeholder
+bad "<code>go install $B/cmd/bitc@v1.2.2</code>" 1.2.2 'go install'
+bad "| https://$B/releases/tag/v1.2.2<br> |" 1.2.2 'release URL'
+bad "<code>go install $B/cmd/bitc@main</code>" main 'go install'
 
 # I5: a newer version, a trial version and a longer number are wrong too
 bad "go install $B/cmd/bitc@v1.3.0" 1.3.0 'go install'
@@ -75,6 +81,7 @@ bad "go install $B/cmd/bitc@"'$V' 'no version' 'go install'
 # I7: history, placeholders, other projects and other keys are not judged
 reset
 page '0.1.5 loaded it without the flag; fixed in 0.1.6.' 'From 0.1.2 on, v0.1.7 too.' \
+  "https://$B/releases/tag/v1.<n>.<n>" \
   "go install $B/cmd/bitc@v<x.y.z>" "go install $B/cmd/bitc@<tag>" \
   "https://$B/releases/download/v<version>/bitc_<version>_linux_<arch>" \
   "https://$B/releases/latest" 'https://github.com/Exploded-views/crewkit/releases/tag/v0.0.1' \
