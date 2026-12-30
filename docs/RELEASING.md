@@ -93,6 +93,10 @@ Card. There is no coverage badge: it needs a coverage service.
    `bitc version --json` example (with the release's short commit), and in `SECURITY.md` check that
    its supported-versions section still matches the release policy (pre-1.0: `main` and the latest
    release); it names no version, so it changes only if that policy changes.
+   The `install-lines` workflow is red from the moment the release is published until this PR lands,
+   and the PR itself is green; other open PRs turn green once they have `main` merged in. It cannot
+   hold up a release: a tag push does not start it, a draft or a pre-release does not count as the
+   newest release, and it is not a required check.
 
 Cosign signing of `checksums.txt` comes after v1.
 

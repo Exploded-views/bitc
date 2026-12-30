@@ -59,7 +59,7 @@ Download a release binary and check it against `checksums.txt`
 1.26 or newer:
 
 ```sh
-go install github.com/Exploded-views/bitc/cmd/bitc@v0.1.7
+go install github.com/Exploded-views/bitc/cmd/bitc@v0.1.9
 ```
 
 ## Quickstart (local, about two minutes)

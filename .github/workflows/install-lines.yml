@@ -1,0 +1,59 @@
+# The install lines in README.md and docs/ must name the newest full release (scripts/install-lines.sh).
+# Drafts and pre-releases are never the newest. Once a release is published every run is red, on main
+# and on pull requests, until the docs pull request of docs/RELEASING.md step 8. A tag push does
+# not start it, so it cannot hold up a release.
+name: install-lines
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  # a missed event, or a release that was taken back
+  schedule:
+    - cron: "23 9 * * 1"
+
+concurrency:
+  group: install-lines-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  install-lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # A release event checks out its tag by default; what counts is what main says now. Empty is the
+      # default for every other event.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
+      - name: Ask GitHub for the newest release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=
+          for wait in 5 15 30 0; do
+            if tag=$(gh api repos/Exploded-views/bitc/releases/latest --jq .tag_name); then break; fi
+            tag=
+            sleep "$wait"
+          done
+          if [ -z "$tag" ]; then
+            echo "::error::GitHub did not name the newest release after 4 tries. The install lines were not checked; run this again."
+            exit 1
+          fi
+          # The name is data: only vN.N.N goes on to the next step.
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The newest release is not named vN.N.N. The install lines were not checked."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Check the install lines
+        env:
+          NEWEST: ${{ steps.newest.outputs.tag }}
+        run: sh scripts/install-lines.sh "$NEWEST"

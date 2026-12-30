@@ -83,6 +83,7 @@ lint: darwin-vet
 	sh scripts/coverage-merge_test.sh
 	sh scripts/conformance-shards_test.sh
 	sh scripts/status-sample_test.sh
+	sh scripts/install-lines_test.sh
 
 # The test code must compile for darwin: test code that needs Linux carries a linux build constraint
 # or a _linux file name.
