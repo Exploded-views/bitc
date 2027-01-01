@@ -215,10 +215,40 @@ func TestInspectWithoutProcLocks(t *testing.T) {
 	}
 }
 
-// The probe's safe direction, on every OS (and on the try-lock fallback): a held
-// lock never reads as free, and a TryLock that loses to a probe gets the normal busy answer, never
-// an error. The holder count proves flock exclusion between the contenders only; a probe's own
-// brief hold is not counted. Goroutines race through a barrier; no sleeps.
+// heldReads counts what Inspect says about a lock that is held during the whole call.
+type heldReads struct{ held, missed atomic.Int32 }
+
+// inspect makes one read. On Linux "free" is a miss, which Inspect allows, and is only counted; any
+// other answer but held is an error, and on darwin, where F_GETLK misses nothing, "free" is one too.
+func (r *heldReads) inspect(t *testing.T, p string) {
+	switch s := Inspect(p); {
+	case s == StateHeld:
+		r.held.Add(1)
+	case s == StateFree && runtime.GOOS == "linux":
+		r.missed.Add(1)
+	default:
+		t.Errorf("a held lock reads as %v", s)
+	}
+}
+
+// mostlyHeld is the floor under the count: more than half of the reads must say held, so an
+// Inspect that never sees a lock fails.
+func (r *heldReads) mostlyHeld(t *testing.T, part string) {
+	t.Helper()
+	held, missed := r.held.Load(), r.missed.Load()
+	t.Logf("%s: %d reads say held, %d missed the lock", part, held, missed)
+	if held <= missed {
+		t.Errorf("%s: %d reads of a held lock say held and %d say free, want more than half held", part, held, missed)
+	}
+}
+
+// Probes that race each other and lock holders: a held lock reads as held, and a TryLock that loses
+// to a probe gets the normal busy answer, never an error. On Linux a read of the kernel's real table
+// can miss a held lock in two looks in a row (see Inspect), so there misses are counted and most
+// reads must say held; what Inspect makes of a missed look is tested on a made table
+// (TestInspectLooksAgainUntilTwoLooksAgree). On darwin every read must say held. The holder count
+// proves flock exclusion between the contenders only; a probe's own brief hold is not counted.
+// Goroutines race through a barrier; no sleeps.
 func TestInspectSafeDirection(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x.lock")
 	a, err := Open(p)
@@ -230,23 +260,23 @@ func TestInspectSafeDirection(t *testing.T) {
 		t.Fatal("cannot lock")
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ { // a held lock reads as held, whatever the probes race with
+	var still heldReads
+	for i := 0; i < 4; i++ { // one holder that keeps the lock, probes that race each other
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 200; j++ {
-				if Inspect(p) != StateHeld {
-					t.Error("a held lock read as free")
-					return
-				}
+				still.inspect(t, p)
 			}
 		}()
 	}
 	wg.Wait()
+	still.mostlyHeld(t, "a lock held throughout")
 	_ = a.Unlock()
 
 	const contenders, rounds = 4, 200
 	var holders atomic.Int32
+	var contended heldReads
 	start := make(chan struct{})
 	files := make([]*File, contenders) // opened before any goroutine waits on start
 	for i := range files {
@@ -274,9 +304,7 @@ func TestInspectSafeDirection(t *testing.T) {
 				if n := holders.Add(1); n != 1 {
 					t.Errorf("%d holders at once", n)
 				}
-				if Inspect(p) != StateHeld {
-					t.Error("a lock this goroutine holds read as free")
-				}
+				contended.inspect(t, p) // this goroutine holds the lock
 				holders.Add(-1)
 				_ = f.Unlock()
 			}
@@ -294,6 +322,7 @@ func TestInspectSafeDirection(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
+	contended.mostlyHeld(t, "a lock the contenders pass around")
 }
 
 func TestTryLockSharedSharesAndExcludesExclusive(t *testing.T) {

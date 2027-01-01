@@ -64,6 +64,7 @@ bad "go install $B/cmd/bitc@v<x.y.z> or $B/cmd/bitc@v1.2.2" 1.2.2 'go install'
 # a tag right behind a version does not make it a placeholder
 bad "<code>go install $B/cmd/bitc@v1.2.2</code>" 1.2.2 'go install'
 bad "| https://$B/releases/tag/v1.2.2<br> |" 1.2.2 'release URL'
+bad "<p>Run go install $B/cmd/bitc@v1.2.2.</p>" 1.2.2 'go install'
 bad "<code>go install $B/cmd/bitc@main</code>" main 'go install'
 
 # I5: a newer version, a trial version and a longer number are wrong too
