@@ -90,6 +90,13 @@ func TestInspectLooksAgainUntilTwoLooksAgree(t *testing.T) {
 	if s := Inspect(p); s != StateHeld || calls != inspectLooks {
 		t.Fatalf("a held lock whose looks never agree is %v after %d looks, want held after %d", s, calls, inspectLooks)
 	}
+	// The known limit, not a wish: two looks in a row that miss a held lock agree, so it reads as free.
+	// That is why a caller that removes something takes the lock first (TryHoldExisting).
+	readProcLocks = table(func(n int) bool { return n > 2 })
+	calls = 0
+	if s := Inspect(p); s != StateFree || calls != 2 {
+		t.Fatalf("a held lock that two looks in a row missed is %v after %d looks, want free after 2", s, calls)
+	}
 	readProcLocks = table(func(int) bool { return true })
 	calls = 0
 	if s := Inspect(p); s != StateHeld || calls != 2 {
